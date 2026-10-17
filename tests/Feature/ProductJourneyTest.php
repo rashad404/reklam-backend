@@ -6,6 +6,7 @@ use App\Models\Ad;
 use App\Models\Advertiser;
 use App\Models\Impression;
 use App\Models\Publisher;
+use App\Models\Site;
 use App\Models\User;
 use App\Services\SiteVerification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -40,10 +41,11 @@ class ProductJourneyTest extends TestCase
         $publisher = Publisher::create(['user_id' => $user->id, 'website_url' => 'https://publisher.example', 'website_name' => 'Publisher', 'status' => 'approved', 'verified_at' => now()]);
         $campaign = $advertiser->campaigns()->create(['name' => 'Campaign', 'type' => 'text', 'budget' => 100, 'cpc_bid' => .1, 'status' => 'active']);
         $ad = $campaign->ads()->create(['title' => 'Ad', 'destination_url' => 'https://example.com', 'ad_format' => 'text', 'status' => 'approved']);
-        $unit = $publisher->adUnits()->create(['name' => 'Unit', 'website_url' => $publisher->website_url, 'ad_format' => 'text', 'status' => 'active']);
+        $site = $publisher->sites()->create(['name' => 'Publisher', 'url' => 'https://publisher.example', 'host' => 'publisher.example', 'status' => 'approved', 'verified_at' => now(), 'verification_token' => 'token']);
+        $unit = $publisher->adUnits()->create(['name' => 'Unit', 'site_id' => $site->id, 'website_url' => $site->url, 'ad_format' => 'text', 'status' => 'active']);
         config(['reklam.delivery_enabled' => true]);
 
-        return compact('user', 'advertiser', 'publisher', 'campaign', 'ad', 'unit');
+        return compact('user', 'advertiser', 'publisher', 'site', 'campaign', 'ad', 'unit');
     }
 
     public function test_atomic_campaign_creation_and_retry(): void
@@ -88,24 +90,41 @@ class ProductJourneyTest extends TestCase
     public function test_moderation_requires_admin_verified_site_and_reason(): void
     {
         $i = $this->inventory();
-        $i['publisher']->update(['status' => 'pending', 'verified_at' => null]);
-        $this->patchJson('/api/admin/publishers/'.$i['publisher']->id.'/approve', ['status' => 'approved'])->assertForbidden();
+        $i['site']->update(['status' => 'pending', 'verified_at' => null]);
+        $url = '/api/admin/sites/'.$i['site']->id.'/approve';
+        $this->patchJson($url, ['status' => 'approved'])->assertForbidden();
         $admin = User::factory()->create(['is_admin' => true]);
         Sanctum::actingAs($admin);
-        $this->patchJson('/api/admin/publishers/'.$i['publisher']->id.'/approve', ['status' => 'approved'])->assertUnprocessable();
-        $this->patchJson('/api/admin/publishers/'.$i['publisher']->id.'/approve', ['status' => 'rejected'])->assertUnprocessable();
-        $this->patchJson('/api/admin/publishers/'.$i['publisher']->id.'/approve', ['status' => 'rejected', 'reason' => 'Verify ownership first'])->assertOk();
-        $this->assertDatabaseHas('moderation_decisions', ['actor_id' => $admin->id, 'status' => 'rejected']);
+        $this->patchJson($url, ['status' => 'approved'])->assertUnprocessable();
+        $this->patchJson($url, ['status' => 'rejected'])->assertUnprocessable();
+        $this->patchJson($url, ['status' => 'rejected', 'reason' => 'Verify ownership first'])->assertOk();
+        $this->assertDatabaseHas('moderation_decisions', ['actor_id' => $admin->id, 'subject_type' => 'site', 'status' => 'rejected']);
+    }
+
+    public function test_first_site_approval_approves_the_account_and_starts_the_offer(): void
+    {
+        $i = $this->inventory();
+        $i['publisher']->update(['status' => 'pending']);
+        $i['site']->update(['status' => 'pending']);
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $this->patchJson('/api/admin/sites/'.$i['site']->id.'/approve', ['status' => 'approved'])->assertOk();
+        $this->assertSame('approved', $i['publisher']->fresh()->status);
+        $this->assertNotNull($i['publisher']->fresh()->commission_free_until);
     }
 
     public function test_dns_ownership_verification(): void
     {
         $u = $this->owner();
-        $this->postJson('/api/publisher/register', ['website_url' => 'https://publisher.example', 'website_name' => 'A site'])->assertCreated();
-        $p = Publisher::first();
-        $this->mock(SiteVerification::class, fn ($mock) => $mock->shouldReceive('records')->with('_reklam.publisher.example')->andReturn(['reklam-verification='.$p->verification_token]));
-        $this->postJson('/api/publisher/verify')->assertOk();
-        $this->assertNotNull($p->fresh()->verified_at);
+        $id = $this->postJson('/api/sites', ['url' => 'https://www.publisher.example', 'name' => 'A site'])->assertCreated()->json('data.id');
+        $this->postJson('/api/sites', ['url' => 'https://publisher.example/other', 'name' => 'Duplicate'])->assertUnprocessable();
+        $site = Site::find($id);
+        $this->assertSame('publisher.example', $site->host);
+        $this->assertSame('pending', $site->status);
+        $this->assertNotNull(Publisher::where('user_id', $u->id)->first());
+        $this->postJson('/api/sites/'.$id.'/verify')->assertUnprocessable();
+        $this->mock(SiteVerification::class, fn ($mock) => $mock->shouldReceive('records')->with('_reklam.publisher.example')->andReturn(['reklam-verification='.$site->verification_token]));
+        $this->postJson('/api/sites/'.$id.'/verify')->assertOk();
+        $this->assertNotNull($site->fresh()->verified_at);
     }
 
     public function test_delivery_checks_status_and_exact_site_host(): void
@@ -114,8 +133,23 @@ class ProductJourneyTest extends TestCase
         $url = '/api/serve?unit='.$i['unit']->id;
         $this->withHeader('Referer', 'https://publisher.example/story')->getJson($url)->assertOk()->assertJsonPath('ad.id', $i['ad']->id);
         $this->withHeader('Referer', 'https://publisher.example.evil.test')->getJson($url)->assertJsonPath('ad', null);
+        $i['site']->update(['status' => 'suspended']);
+        $this->withHeader('Referer', 'https://publisher.example')->getJson($url)->assertJsonPath('ad', null);
+        $i['site']->update(['status' => 'approved']);
         $i['publisher']->update(['status' => 'suspended']);
         $this->withHeader('Referer', 'https://publisher.example')->getJson($url)->assertJsonPath('ad', null);
+    }
+
+    public function test_placement_serves_only_on_its_own_verified_site(): void
+    {
+        $i = $this->inventory();
+        $other = $i['publisher']->sites()->create(['name' => 'Other', 'url' => 'https://other.example', 'host' => 'other.example', 'status' => 'pending', 'verification_token' => 'other']);
+        $unit = $i['publisher']->adUnits()->create(['name' => 'Other unit', 'site_id' => $other->id, 'website_url' => $other->url, 'ad_format' => 'text', 'status' => 'active']);
+        $url = '/api/serve?unit='.$unit->id;
+        $this->withHeader('Referer', 'https://other.example/page')->getJson($url)->assertJsonPath('ad', null);
+        $other->update(['status' => 'approved', 'verified_at' => now()]);
+        $this->withHeader('Referer', 'https://www.other.example/page')->getJson($url)->assertJsonPath('ad.id', $i['ad']->id);
+        $this->withHeader('Referer', 'https://publisher.example/page')->getJson($url)->assertJsonPath('ad', null);
     }
 
     public function test_impressions_are_token_bound_and_replay_safe(): void
@@ -175,7 +209,12 @@ class ProductJourneyTest extends TestCase
     public function test_site_scoped_units_and_archive(): void
     {
         $i = $this->inventory();
-        $this->postJson('/api/ad-units', ['name' => 'Other', 'ad_format' => 'text', 'website_url' => 'https://evil.example'])->assertUnprocessable();
+        $foreign = Publisher::create(['user_id' => User::factory()->create()->id, 'website_url' => 'https://evil.example', 'website_name' => 'Evil'])->sites()->create(['name' => 'Evil', 'url' => 'https://evil.example', 'host' => 'evil.example', 'verification_token' => 'evil']);
+        $this->postJson('/api/ad-units', ['name' => 'Other', 'ad_format' => 'text', 'site_id' => $foreign->id])->assertUnprocessable();
+        $this->postJson('/api/ad-units', ['name' => 'Off site', 'ad_format' => 'text', 'site_id' => $i['site']->id, 'page_url' => 'https://evil.example/page'])->assertUnprocessable();
+        $created = $this->postJson('/api/ad-units', ['name' => 'Mine', 'ad_format' => 'text', 'site_id' => $i['site']->id])->assertCreated()->json('data');
+        $this->assertSame('https://publisher.example', $created['website_url']);
+        $this->getJson('/api/ad-units?site_id='.$i['site']->id)->assertOk()->assertJsonCount(2, 'data.data');
         $this->deleteJson('/api/ad-units/'.$i['unit']->id)->assertOk();
         $this->assertSoftDeleted('ad_units', ['id' => $i['unit']->id]);
     }

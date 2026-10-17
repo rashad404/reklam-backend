@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\Advertiser;
 use App\Models\Publisher;
+use App\Models\Site;
 use App\Models\User;
 use Illuminate\Console\Command;
 
@@ -37,7 +38,8 @@ class ProductFixtures extends Command
             }
             if ($role === 'publisher') {
                 $p = Publisher::firstOrCreate(['user_id' => $u->id], ['website_url' => 'http://127.0.0.1:8060', 'website_name' => 'Local publisher', 'status' => 'approved', 'verified_at' => now(), 'verification_token' => bin2hex(random_bytes(24))]);
-                $p->adUnits()->firstOrCreate(['name' => 'Article text placement'], ['website_url' => $p->website_url, 'ad_format' => 'text', 'status' => 'active']);
+                $site = $p->sites()->firstOrCreate(['host' => Site::hostOf($p->website_url)], ['name' => $p->website_name, 'url' => $p->website_url, 'status' => 'approved', 'verified_at' => now(), 'approved_at' => now(), 'verification_token' => bin2hex(random_bytes(24))]);
+                $p->adUnits()->firstOrCreate(['name' => 'Article text placement'], ['site_id' => $site->id, 'website_url' => $site->url, 'ad_format' => 'text', 'status' => 'active']);
             }
         }
         $this->info('Local fixtures ready.');

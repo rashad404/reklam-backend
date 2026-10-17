@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\AdUnit;
+use App\Models\Site;
 use Illuminate\Http\Request;
 
 class AdUnitController extends Controller
@@ -16,7 +17,10 @@ class AdUnitController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Not a publisher'], 403);
         }
 
+        $request->validate(['site_id' => 'nullable|integer']);
         $adUnits = $publisher->adUnits()
+            ->when($request->filled('site_id'), fn ($q) => $q->where('site_id', $request->site_id))
+            ->with('site:id,name,host,status,verified_at')
             ->withCount(['impressions', 'clicks'])
             ->latest()
             ->paginate(20);
@@ -32,7 +36,7 @@ class AdUnitController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'ad_format' => 'required|in:banner_728x90,banner_300x250,banner_320x50,text',
-            'website_url' => 'required|url:http,https|max:255',
+            'site_id' => 'required|integer',
             'page_url' => 'nullable|url:http,https|max:255',
         ]);
 
@@ -42,11 +46,14 @@ class AdUnitController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Not a publisher'], 403);
         }
 
-        abort_unless(strtolower(parse_url($request->website_url, PHP_URL_HOST)) === strtolower(parse_url($publisher->website_url, PHP_URL_HOST)), 422, 'Placement must belong to your registered site.');
+        // A placement belongs to one of the publisher's own sites; ads start once that site is approved and verified.
+        $site = $publisher->sites()->find($request->site_id);
+        abort_unless($site, 422, 'Placement must belong to one of your sites.');
+        abort_if($request->filled('page_url') && Site::hostOf($request->page_url) !== $site->host, 422, 'The page must be on this site.');
 
-        $adUnit = $publisher->adUnits()->create($request->only([
-            'name', 'ad_format', 'website_url', 'page_url',
-        ]));
+        $adUnit = $publisher->adUnits()->create($request->only(['name', 'ad_format', 'page_url']) + [
+            'site_id' => $site->id, 'website_url' => $site->url,
+        ]);
 
         return response()->json([
             'status' => 'success',

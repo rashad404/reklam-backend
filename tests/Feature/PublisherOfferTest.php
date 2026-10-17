@@ -82,7 +82,8 @@ class PublisherOfferTest extends TestCase
         $advertiser = Advertiser::create(['user_id' => User::factory()->create()->id, 'company_name' => 'Offer test', 'balance' => 100, 'status' => 'active']);
         $campaign = Campaign::create(['advertiser_id' => $advertiser->id, 'name' => 'Offer test', 'type' => 'text', 'status' => 'active', 'budget' => 100, 'cpc_bid' => $type === 'cpc' ? 1 : null, 'cpm_bid' => $type === 'cpm' ? 10 : null]);
         $ad = Ad::create(['campaign_id' => $campaign->id, 'title' => 'An offer', 'description' => 'Details', 'destination_url' => 'https://example.com', 'ad_format' => 'text', 'status' => 'approved']);
-        $unit = AdUnit::create(['publisher_id' => $publisher->id, 'name' => 'Placement', 'website_url' => $publisher->website_url, 'ad_format' => 'text', 'status' => 'active']);
+        $site = $publisher->sites()->create(['name' => 'A publisher', 'url' => $publisher->website_url, 'host' => 'publisher.example', 'status' => 'approved', 'verified_at' => now(), 'verification_token' => 'token']);
+        $unit = AdUnit::create(['publisher_id' => $publisher->id, 'site_id' => $site->id, 'name' => 'Placement', 'website_url' => $site->url, 'ad_format' => 'text', 'status' => 'active']);
         $this->withHeaders(['User-Agent' => 'Mozilla/5.0 Chrome/120.0 Desktop', 'Referer' => 'https://publisher.example/story']);
 
         return [$publisher, $advertiser, $campaign, $ad, $unit];

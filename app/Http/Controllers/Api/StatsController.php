@@ -84,6 +84,31 @@ class StatsController extends Controller
     /**
      * Ad unit stats for publishers
      */
+    public function siteStats(Request $request, $siteId)
+    {
+        $publisher = $request->user()->publisher;
+        $site = $publisher?->sites()->find($siteId);
+        if (! $site) {
+            return response()->json(['status' => 'error', 'message' => 'Site not found'], 404);
+        }
+
+        [$from, $to] = $this->range($request);
+        // Archived placements keep their history in the site's report.
+        $units = AdUnit::withTrashed()->where('site_id', $site->id)->pluck('id')->all() ?: [0];
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'totals' => $this->getTotals('ad_unit_id', $units, $from, $to),
+                'daily' => $this->getDailyStats('ad_unit_id', $units, $from, $to),
+                'by_device' => $this->getBreakdown('device_type', 'ad_unit_id', $units, $from, $to),
+                'by_country' => $this->getBreakdown('country', 'ad_unit_id', $units, $from, $to),
+                'from' => $from,
+                'to' => $to,
+            ],
+        ]);
+    }
+
     public function adUnitStats(Request $request, $adUnitId)
     {
         $publisher = $request->user()->publisher;
@@ -226,14 +251,14 @@ class StatsController extends Controller
      */
     private function getTotals(string $column, $value, string $from, string $to): array
     {
-        $impressions = Impression::where($column, $value)
+        $impressions = Impression::query()->whereIn($column, (array) $value)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->count();
-        $uniqueImpressions = Impression::where($column, $value)
+        $uniqueImpressions = Impression::query()->whereIn($column, (array) $value)
             ->where('is_unique', true)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->count();
-        $clicks = Click::where($column, $value)
+        $clicks = Click::query()->whereIn($column, (array) $value)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->count();
-        $uniqueClicks = Click::where($column, $value)
+        $uniqueClicks = Click::query()->whereIn($column, (array) $value)
             ->where('is_unique', true)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->count();
 
@@ -251,13 +276,13 @@ class StatsController extends Controller
      */
     private function getDailyStats(string $column, $value, string $from, string $to): array
     {
-        $impressions = Impression::where($column, $value)
+        $impressions = Impression::query()->whereIn($column, (array) $value)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
             ->select(DB::raw($this->dateExpression().' as date'), DB::raw('COUNT(*) as count'))
             ->groupBy('date')->orderBy('date')
             ->pluck('count', 'date')->toArray();
 
-        $clicks = Click::where($column, $value)
+        $clicks = Click::query()->whereIn($column, (array) $value)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
             ->select(DB::raw($this->dateExpression().' as date'), DB::raw('COUNT(*) as count'))
             ->groupBy('date')->orderBy('date')
@@ -288,7 +313,7 @@ class StatsController extends Controller
      */
     private function getBreakdown(string $dimension, string $filterColumn, $filterValue, string $from, string $to): array
     {
-        $impressions = Impression::where($filterColumn, $filterValue)
+        $impressions = Impression::query()->whereIn($filterColumn, (array) $filterValue)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
             ->whereNotNull($dimension)
             ->select($dimension, DB::raw('COUNT(*) as count'))
@@ -296,7 +321,7 @@ class StatsController extends Controller
             ->limit(20)
             ->pluck('count', $dimension)->toArray();
 
-        $clicks = Click::where($filterColumn, $filterValue)
+        $clicks = Click::query()->whereIn($filterColumn, (array) $filterValue)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
             ->whereNotNull($dimension)
             ->select($dimension, DB::raw('COUNT(*) as count'))

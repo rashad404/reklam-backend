@@ -8,6 +8,7 @@ use App\Models\Ad;
 use App\Models\AdUnit;
 use App\Models\Click;
 use App\Models\Impression;
+use App\Models\Site;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -48,12 +49,12 @@ class ServeController extends Controller
         if (! config('reklam.delivery_enabled')) {
             return response()->json(['ad' => null]);
         }
-        $adUnit = AdUnit::with('publisher')->find($request->unit);
-        if (! $adUnit || $adUnit->status !== 'active' || $adUnit->publisher?->status !== 'approved' || ! $adUnit->publisher->verified_at) {
+        $adUnit = AdUnit::with('publisher', 'site.publisher')->find($request->unit);
+        if (! $adUnit || ! $adUnit->isServable()) {
             return response()->json(['ad' => null]);
         }
         $referrer = $request->header('Referer', '');
-        if (! $this->isReferrerValid($referrer, $adUnit->website_url)) {
+        if (! $this->isReferrerValid($referrer, $adUnit->servingHost())) {
             return response()->json(['ad' => null]);
         }
         if ($referrer) {
@@ -100,7 +101,7 @@ class ServeController extends Controller
             return false;
         }
 
-        return $unit->publisher?->status === 'approved' && (bool) $unit->publisher->verified_at && $ad->ad_format === $unit->ad_format;
+        return $unit->isServable() && $ad->ad_format === $unit->ad_format;
     }
 
     private function delivery(Request $request): ?array
@@ -127,7 +128,7 @@ class ServeController extends Controller
     public function trackViewable(Request $request)
     {
         $p = $this->delivery($request);
-        if ($p && $this->eligible(Ad::with('campaign.advertiser')->find($p['ad']), AdUnit::with('publisher')->find($p['unit']))
+        if ($p && $this->eligible(Ad::with('campaign.advertiser')->find($p['ad']), AdUnit::with('publisher', 'site.publisher')->find($p['unit']))
             && DB::table('delivery_events')->where('delivery_id', $p['id'])->where('kind', 'impression')->exists()) {
             $this->claim($p, 'viewable');
         }
@@ -169,7 +170,7 @@ class ServeController extends Controller
         }
 
         $ad = Ad::with('campaign.advertiser')->find($request->ad_id);
-        $adUnit = AdUnit::find($request->unit_id);
+        $adUnit = AdUnit::with('site')->find($request->unit_id);
 
         if (! $this->eligible($ad, $adUnit)) {
             return response()->json(['status' => 'error'], 400);
@@ -177,8 +178,8 @@ class ServeController extends Controller
 
         // 4. Referrer check
         $referrer = $request->header('Referer', '');
-        if (! $this->isReferrerValid($referrer, $adUnit->website_url)) {
-            Log::info('Impression referrer mismatch', ['referrer' => $referrer, 'unit' => $adUnit->website_url, 'ip' => $ip]);
+        if (! $this->isReferrerValid($referrer, $adUnit->servingHost())) {
+            Log::info('Impression referrer mismatch', ['referrer' => $referrer, 'unit' => $adUnit->servingHost(), 'ip' => $ip]);
 
             return response()->json(['status' => 'ok']);
         }
@@ -248,7 +249,7 @@ class ServeController extends Controller
         }
         $vid = hash('sha256', $ip.'|'.$ua);
         $unitId = $delivery['unit'];
-        $adUnit = $unitId ? AdUnit::find($unitId) : null;
+        $adUnit = $unitId ? AdUnit::with('site')->find($unitId) : null;
 
         // 1. Bot check
         if ($this->isBot($ua)) {
@@ -273,8 +274,8 @@ class ServeController extends Controller
         // 4. Referrer check
         if ($adUnit) {
             $referrer = $request->header('Referer', '');
-            if (! $this->isReferrerValid($referrer, $adUnit->website_url)) {
-                Log::info('Click referrer mismatch', ['referrer' => $referrer, 'unit' => $adUnit->website_url, 'ip' => $ip]);
+            if (! $this->isReferrerValid($referrer, $adUnit->servingHost())) {
+                Log::info('Click referrer mismatch', ['referrer' => $referrer, 'unit' => $adUnit->servingHost(), 'ip' => $ip]);
 
                 return redirect($ad->destination_url);
             }
@@ -360,26 +361,16 @@ class ServeController extends Controller
     }
 
     /**
-     * Check if referrer matches publisher's website (allows empty referrer)
+     * Check if referrer is on the placement's site domain (allows empty referrer)
      */
-    private function isReferrerValid(string $referrer, string $unitUrl): bool
+    private function isReferrerValid(string $referrer, string $host): bool
     {
-        if (empty($referrer)) {
+        if (empty($referrer) || empty($host)) {
             return true;
         }
+        $referrerHost = Site::hostOf($referrer);
 
-        $referrerHost = parse_url($referrer, PHP_URL_HOST) ?? '';
-        $unitHost = parse_url($unitUrl, PHP_URL_HOST) ?? '';
-
-        if (empty($unitHost)) {
-            return true;
-        }
-
-        // Strip www for comparison
-        $referrerHost = preg_replace('/^www\./', '', $referrerHost);
-        $unitHost = preg_replace('/^www\./', '', $unitHost);
-
-        return strtolower($referrerHost) === strtolower($unitHost) || str_ends_with(strtolower($referrerHost), '.'.strtolower($unitHost));
+        return $referrerHost === $host || str_ends_with($referrerHost, '.'.$host);
     }
 
     /**

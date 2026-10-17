@@ -66,4 +66,9 @@ class Publisher extends Model
     {
         return $this->hasMany(AdUnit::class);
     }
+
+    public function sites()
+    {
+        return $this->hasMany(Site::class);
+    }
 }

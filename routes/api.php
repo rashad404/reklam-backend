@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\BannerGeneratorController;
 use App\Http\Controllers\Api\CampaignController;
 use App\Http\Controllers\Api\PublisherController;
 use App\Http\Controllers\Api\ServeController;
+use App\Http\Controllers\Api\SiteController;
 use App\Http\Controllers\Api\StatsController;
 use App\Http\Controllers\Api\SupportController;
 use App\Http\Controllers\Api\UploadController;
@@ -61,6 +62,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/stats/advertiser', [StatsController::class, 'advertiserOverview']);
     Route::get('/stats/campaign/{campaignId}', [StatsController::class, 'campaignStats']);
     Route::get('/stats/publisher', [StatsController::class, 'publisherOverview']);
+    Route::get('/stats/site/{siteId}', [StatsController::class, 'siteStats']);
     Route::get('/stats/ad-unit/{adUnitId}', [StatsController::class, 'adUnitStats']);
 
     /*
@@ -69,10 +71,12 @@ Route::middleware('auth:sanctum')->group(function () {
     |--------------------------------------------------------------------------
     */
     Route::get('/publisher/dashboard', [PublisherController::class, 'dashboard']);
-    Route::post('/publisher/register', [PublisherController::class, 'register']);
-    Route::get('/publisher/site', [PublisherController::class, 'site']);
-    Route::post('/publisher/verify', [PublisherController::class, 'verify'])->middleware('throttle:10,1');
-    Route::post('/publisher/resubmit', [PublisherController::class, 'resubmit'])->middleware('throttle:10,1');
+    Route::get('/sites', [SiteController::class, 'index']);
+    Route::post('/sites', [SiteController::class, 'store'])->middleware('throttle:20,1');
+    Route::get('/sites/{site}', [SiteController::class, 'show']);
+    Route::put('/sites/{site}', [SiteController::class, 'update']);
+    Route::post('/sites/{site}/verify', [SiteController::class, 'verify'])->middleware('throttle:10,1');
+    Route::post('/sites/{site}/resubmit', [SiteController::class, 'resubmit'])->middleware('throttle:10,1');
     Route::get('/publisher/earnings', [PublisherController::class, 'earnings']);
     Route::post('/publisher/withdraw', fn () => response()->json(['message' => 'Payments are unavailable in this release.'], 503));
 
@@ -91,8 +95,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/support', [SupportController::class, 'queue']);
         Route::patch('/support/{ticket}', [SupportController::class, 'reply'])->whereNumber('ticket');
         Route::get('/dashboard', [AdminController::class, 'dashboard']);
-        Route::get('/publishers', [AdminController::class, 'publishers']);
-        Route::patch('/publishers/{publisher}/approve', [AdminController::class, 'approvePublisher']);
+        Route::get('/sites', [AdminController::class, 'sites']);
+        Route::patch('/sites/{site}/approve', [AdminController::class, 'approveSite']);
         Route::get('/ads', [AdminController::class, 'ads']);
         Route::patch('/ads/{ad}/approve', [AdminController::class, 'approveAd']);
     });
