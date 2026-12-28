@@ -6,7 +6,11 @@ use Illuminate\Database\Eloquent\Model;
 
 class Site extends Model
 {
-    protected $fillable = [
+    public const CATEGORY = 'in:news,commerce,classifieds,sports,services,technology,entertainment,other';
+
+    public const LANGUAGE = 'in:az,en,ru,tr';
+
+    protected $fillable = ['category', 'language',
         'publisher_id', 'name', 'url', 'host', 'status', 'verification_token', 'verified_at', 'approved_at', 'review_reason',
     ];
 

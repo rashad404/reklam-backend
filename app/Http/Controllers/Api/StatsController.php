@@ -38,7 +38,7 @@ class StatsController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Not an advertiser'], 403);
         }
 
-        $campaign = $advertiser->campaigns()->find($campaignId);
+        $campaign = $advertiser->campaigns()->when($request->boolean('archive'), fn ($q) => $q->withTrashed())->find($campaignId);
         if (! $campaign) {
             return response()->json(['status' => 'error', 'message' => 'Campaign not found'], 404);
         }
@@ -71,6 +71,7 @@ class StatsController extends Controller
             'status' => 'success',
             'data' => [
                 'totals' => $totals,
+                'hourly' => $from === $to ? $this->getDailyStats('campaign_id', $campaignId, $from, $to, true) : [],
                 'daily' => $daily,
                 'by_device' => $byDevice,
                 'by_country' => $byCountry,
@@ -100,6 +101,7 @@ class StatsController extends Controller
             'status' => 'success',
             'data' => [
                 'totals' => $this->getTotals('ad_unit_id', $units, $from, $to),
+                'hourly' => $from === $to ? $this->getDailyStats('ad_unit_id', $units, $from, $to, true) : [],
                 'daily' => $this->getDailyStats('ad_unit_id', $units, $from, $to),
                 'by_device' => $this->getBreakdown('device_type', 'ad_unit_id', $units, $from, $to),
                 'by_country' => $this->getBreakdown('country', 'ad_unit_id', $units, $from, $to),
@@ -133,6 +135,7 @@ class StatsController extends Controller
             'status' => 'success',
             'data' => [
                 'totals' => $totals,
+                'hourly' => $from === $to ? $this->getDailyStats('ad_unit_id', $adUnitId, $from, $to, true) : [],
                 'daily' => $daily,
                 'by_device' => $byDevice,
                 'by_country' => $byCountry,
@@ -154,36 +157,19 @@ class StatsController extends Controller
 
         [$from, $to] = $this->range($request);
 
-        $daily = $this->getDailyStats('advertiser_id', $advertiser->id, $from, $to);
-        $byDevice = $this->getBreakdown('device_type', 'advertiser_id', $advertiser->id, $from, $to);
-        $byCountry = $this->getBreakdown('country', 'advertiser_id', $advertiser->id, $from, $to);
-
-        // Per campaign breakdown
-        $byCampaign = Impression::where('advertiser_id', $advertiser->id)
-            ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
-            ->select('campaign_id', DB::raw('COUNT(*) as impressions'))
-            ->groupBy('campaign_id')
-            ->get()
-            ->map(function ($row) use ($from, $to) {
-                $clicks = Click::where('campaign_id', $row->campaign_id)
-                    ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->count();
-                $campaign = Campaign::find($row->campaign_id);
-
-                return [
-                    'campaign_id' => $row->campaign_id,
-                    'name' => $campaign?->name,
-                    'impressions' => $row->impressions,
-                    'clicks' => $clicks,
-                    'ctr' => $row->impressions > 0 ? round(($clicks / $row->impressions) * 100, 2) : 0,
-                ];
-            });
-
-        $totals = $this->getTotals('advertiser_id', $advertiser->id, $from, $to);
+        $names = $advertiser->campaigns()->when($request->boolean('archive'), fn ($q) => $q->withTrashed())->pluck('name', 'id');
+        $ids = $names->keys()->all();
+        $daily = $this->getDailyStats('campaign_id', $ids, $from, $to);
+        $byDevice = $this->getBreakdown('device_type', 'campaign_id', $ids, $from, $to);
+        $byCountry = $this->getBreakdown('country', 'campaign_id', $ids, $from, $to);
+        $byCampaign = $this->breakdownByOwner('campaign_id', $names, $from, $to);
+        $totals = $this->getTotals('campaign_id', $ids, $from, $to);
 
         return response()->json([
             'status' => 'success',
             'data' => [
                 'totals' => $totals,
+                'hourly' => $from === $to ? $this->getDailyStats('campaign_id', $ids, $from, $to, true) : [],
                 'daily' => $daily,
                 'by_device' => $byDevice,
                 'by_country' => $byCountry,
@@ -210,32 +196,14 @@ class StatsController extends Controller
         $byDevice = $this->getBreakdown('device_type', 'publisher_id', $publisher->id, $from, $to);
         $byCountry = $this->getBreakdown('country', 'publisher_id', $publisher->id, $from, $to);
 
-        // Per ad unit breakdown
-        $byAdUnit = Impression::where('publisher_id', $publisher->id)
-            ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
-            ->select('ad_unit_id', DB::raw('COUNT(*) as impressions'))
-            ->groupBy('ad_unit_id')
-            ->get()
-            ->map(function ($row) use ($from, $to) {
-                $clicks = Click::where('ad_unit_id', $row->ad_unit_id)
-                    ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->count();
-                $adUnit = AdUnit::find($row->ad_unit_id);
-
-                return [
-                    'ad_unit_id' => $row->ad_unit_id,
-                    'name' => $adUnit?->name,
-                    'impressions' => $row->impressions,
-                    'clicks' => $clicks,
-                    'ctr' => $row->impressions > 0 ? round(($clicks / $row->impressions) * 100, 2) : 0,
-                ];
-            });
-
+        $byAdUnit = $this->breakdownByOwner('ad_unit_id', $publisher->adUnits()->withTrashed()->pluck('name', 'id'), $from, $to);
         $totals = $this->getTotals('publisher_id', $publisher->id, $from, $to);
 
         return response()->json([
             'status' => 'success',
             'data' => [
                 'totals' => $totals,
+                'hourly' => $from === $to ? $this->getDailyStats('publisher_id', $publisher->id, $from, $to, true) : [],
                 'daily' => $daily,
                 'by_device' => $byDevice,
                 'by_country' => $byCountry,
@@ -249,6 +217,20 @@ class StatsController extends Controller
     /**
      * Get total and unique counts for impressions and clicks
      */
+    private function breakdownByOwner($column, $names, $from, $to)
+    {
+        $counts = fn ($model) => $model::whereIn($column, $names->keys())->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())->groupBy($column)->selectRaw($column.',count(*) as n')->pluck('n', $column);
+        $impressions = $counts(Impression::class);
+        $clicks = $counts(Click::class);
+
+        return $names->keys()->map(function ($id) use ($names, $column, $impressions, $clicks) {
+            $i = $impressions[$id] ?? 0;
+            $c = $clicks[$id] ?? 0;
+
+            return [$column => $id, 'name' => $names[$id], 'impressions' => $i, 'clicks' => $c, 'ctr' => $i ? round(100 * $c / $i, 2) : 0];
+        });
+    }
+
     private function getTotals(string $column, $value, string $from, string $to): array
     {
         $impressions = Impression::query()->whereIn($column, (array) $value)
@@ -274,17 +256,18 @@ class StatsController extends Controller
     /**
      * Get daily impressions and clicks for a given entity
      */
-    private function getDailyStats(string $column, $value, string $from, string $to): array
+    private function getDailyStats(string $column, $value, string $from, string $to, bool $hourly = false): array
     {
+        $expression = $hourly ? (DB::getDriverName() === 'sqlite' ? "strftime('%H:00',created_at,'+4 hours')" : "DATE_FORMAT(DATE_ADD(created_at,INTERVAL 4 HOUR),'%H:00')") : $this->dateExpression();
         $impressions = Impression::query()->whereIn($column, (array) $value)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
-            ->select(DB::raw($this->dateExpression().' as date'), DB::raw('COUNT(*) as count'))
+            ->select(DB::raw($expression.' as date'), DB::raw('COUNT(*) as count'))
             ->groupBy('date')->orderBy('date')
             ->pluck('count', 'date')->toArray();
 
         $clicks = Click::query()->whereIn($column, (array) $value)
             ->where('created_at', '>=', Carbon::parse($from, 'Asia/Baku')->utc())->where('created_at', '<', Carbon::parse($to, 'Asia/Baku')->addDay()->utc())
-            ->select(DB::raw($this->dateExpression().' as date'), DB::raw('COUNT(*) as count'))
+            ->select(DB::raw($expression.' as date'), DB::raw('COUNT(*) as count'))
             ->groupBy('date')->orderBy('date')
             ->pluck('count', 'date')->toArray();
 
@@ -292,8 +275,11 @@ class StatsController extends Controller
         $result = [];
         $current = Carbon::parse($from);
         $end = Carbon::parse($to);
+        if ($hourly) {
+            $end->endOfDay();
+        }
         while ($current <= $end) {
-            $d = $current->toDateString();
+            $d = $hourly ? $current->format('H:00') : $current->toDateString();
             $imp = $impressions[$d] ?? 0;
             $clk = $clicks[$d] ?? 0;
             $result[] = [
@@ -302,7 +288,7 @@ class StatsController extends Controller
                 'clicks' => $clk,
                 'ctr' => $imp > 0 ? round(($clk / $imp) * 100, 2) : 0,
             ];
-            $current->addDay();
+            $hourly ? $current->addHour() : $current->addDay();
         }
 
         return $result;

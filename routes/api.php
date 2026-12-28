@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\SiteController;
 use App\Http\Controllers\Api\StatsController;
 use App\Http\Controllers\Api\SupportController;
 use App\Http\Controllers\Api\UploadController;
+use App\Http\Controllers\Api\WorkspaceController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -25,6 +26,12 @@ Route::post('/auth/login', [AuthController::class, 'login'])->middleware('thrott
 Route::post('/auth/wallet/callback', [AuthController::class, 'walletCallback'])->middleware('throttle:20,1');
 
 Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/workspace/preview/{unit}', [ServeController::class, 'preview']);
+    Route::patch('/campaigns/{campaign}/source', [WorkspaceController::class, 'source']);
+    Route::get('/workspace/inventory', [WorkspaceController::class, 'inventory']);
+    Route::get('/workspace/{role}', [WorkspaceController::class, 'report'])->whereIn('role', ['publisher', 'advertiser']);
+    Route::post('/workspace/block', [WorkspaceController::class, 'block']);
+    Route::post('/campaigns/{campaign}/duplicate', [WorkspaceController::class, 'duplicate'])->middleware('throttle:20,1');
     Route::get('/auth/user', [AuthController::class, 'user']);
     Route::post('/auth/sync-from-wallet', [AuthController::class, 'syncFromWallet']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);

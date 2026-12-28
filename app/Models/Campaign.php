@@ -18,7 +18,7 @@ class Campaign extends Model
     protected $casts = [
         'budget' => 'decimal:2',
         'daily_budget' => 'decimal:2',
-        'spent' => 'decimal:2',
+        'spent' => 'decimal:9',
         'cpc_bid' => 'decimal:4',
         'cpm_bid' => 'decimal:4',
         'start_date' => 'date',

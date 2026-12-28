@@ -14,6 +14,24 @@ class Ad extends Model
         'destination_url', 'ad_format', 'status',
     ];
 
+    public function revise(array $values): self
+    {
+        $this->fill($values);
+        if (! $this->isDirty()) {
+            return $this;
+        }
+        $next = $this;
+        if ($this->status === 'approved') {
+            $next = $this->replicate();
+            $next->replaces_id = $this->id;
+        }
+        $next->status = 'pending';
+        $next->review_reason = null;
+        $next->save();
+
+        return $next;
+    }
+
     public function campaign()
     {
         return $this->belongsTo(Campaign::class);

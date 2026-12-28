@@ -9,6 +9,7 @@ use App\Models\AdUnit;
 use App\Models\Click;
 use App\Models\Impression;
 use App\Models\Site;
+use App\Services\Delivery;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -61,27 +62,50 @@ class ServeController extends Controller
             $adUnit->last_seen_at = now();
             $adUnit->save();
         }
-        $today = now(config('reklam.timezone'))->toDateString();
-        $ads = Ad::where('status', 'approved')->where('ad_format', $adUnit->ad_format)
-            ->whereHas('campaign', function ($q) use ($today) {
-                $q->where('status', 'active')->whereColumn('spent', '<', 'budget')
-                    ->where(fn ($q) => $q->whereNull('start_date')->orWhere('start_date', '<=', $today))
-                    ->where(fn ($q) => $q->whereNull('end_date')->orWhere('end_date', '>=', $today))
-                    ->whereHas('advertiser', fn ($q) => $q->where('status', 'active')->where('balance', '>', 0));
-            })->with('campaign.advertiser')->get()->filter(fn ($ad) => $this->eligible($ad, $adUnit))->values();
+        $device = TrackingHelper::parseUserAgent($request->userAgent() ?? '')['device_type'];
+        Delivery::signal($adUnit, 0, 'requests');
+        [$ads] = $this->inventory($adUnit, $device);
         if ($ads->isEmpty()) {
             return response()->json(['ad' => null]);
         }
         // Choose a pricing pool first. Raw CPC and CPM bids are never compared.
         $groups = $ads->groupBy(fn ($ad) => $ad->campaign->cpc_bid ? 'cpc' : 'cpm')->values();
         $ad = $this->selectByWeight($groups->random());
-        $payload = ['id' => (string) Str::uuid(), 'ad' => $ad->id, 'unit' => $adUnit->id, 'exp' => time() + 900];
+        Delivery::signal($adUnit, $ad->id, 'fills');
+        $payload = ['kind' => $ad->campaign->cpc_bid ? 'click' : 'impression', 'price' => Delivery::price($ad->campaign), 'id' => (string) Str::uuid(), 'ad' => $ad->id, 'unit' => $adUnit->id, 'exp' => time() + 900];
         $token = Crypt::encryptString(json_encode($payload));
 
         return response()->json(['ad' => [
             'id' => $ad->id, 'title' => $ad->title, 'description' => $ad->description, 'image_url' => $ad->image_url,
             'format' => $ad->ad_format, 'click_url' => url('/api/track/click/'.$ad->id).'?token='.urlencode($token),
         ], 'unit_id' => $adUnit->id, 'token' => $token])->header('Cache-Control', 'no-store');
+    }
+
+    private function inventory(AdUnit $adUnit, string $device): array
+    {
+        $today = now(config('reklam.timezone'))->toDateString();
+        $blocked = DB::table('publisher_blocks')->where('publisher_id', $adUnit->publisher_id)->pluck('domain')->all();
+        $ads = Ad::where('status', 'approved')->where('ad_format', $adUnit->ad_format)
+            ->whereHas('campaign', function ($q) use ($today) {
+                $q->where('status', 'active')->whereColumn('spent', '<', 'budget')
+                    ->where(fn ($q) => $q->whereNull('start_date')->orWhere('start_date', '<=', $today))
+                    ->where(fn ($q) => $q->whereNull('end_date')->orWhere('end_date', '>=', $today))
+                    ->whereHas('advertiser', fn ($q) => $q->where('status', 'active')->where('balance', '>', 0));
+            })->with('campaign.advertiser')->get()->filter(fn ($ad) => $this->eligible($ad, $adUnit) && Delivery::fits($ad->campaign, $adUnit, $device))->values();
+
+        $eligible = $ads->reject(fn ($ad) => in_array(Site::hostOf($ad->destination_url), $blocked, true))->values();
+
+        return [$eligible, $ads->count() - $eligible->count()];
+    }
+
+    public function preview(Request $request, AdUnit $unit)
+    {
+        abort_unless($unit->publisher_id === $request->user()->publisher?->id, 403);
+        $device = $request->validate(['device' => 'required|in:desktop,mobile,tablet'])['device'];
+        [$ads,$blocked] = $this->inventory($unit, $device);
+        $reason = ! config('reklam.delivery_enabled') || ! $unit->isServable() ? 'notServing' : ($ads->count() ? 'eligibleNow' : ($blocked ? 'blockedNow' : 'noInventory'));
+
+        return response()->json(['data' => ['reason' => $reason, 'image' => $ads->first()?->image_url, 'title' => $ads->first()?->title]])->header('Cache-Control', 'private, no-store');
     }
 
     private function eligible($ad, $unit): bool
@@ -94,7 +118,7 @@ class ServeController extends Controller
             return false;
         }
         $c = $ad->campaign;
-        if ($c && ($c->daily_budget || ! empty($c->targeting_json))) {
+        if ($c && $c->advertiser && ! Delivery::funded($c, $c->advertiser)) {
             return false;
         }
         $today = now(config('reklam.timezone'))->toDateString();
@@ -134,7 +158,9 @@ class ServeController extends Controller
         $p = $this->delivery($request);
         if ($p && $this->eligible(Ad::with('campaign.advertiser')->find($p['ad']), AdUnit::with('publisher', 'site.publisher')->find($p['unit']))
             && DB::table('delivery_events')->where('delivery_id', $p['id'])->where('kind', 'impression')->exists()) {
-            $this->claim($p, 'viewable');
+            if ($this->claim($p, 'viewable')) {
+                Delivery::signal(AdUnit::findOrFail($p['unit']), $p['ad'], 'views');
+            }
         }
 
         return response()->json(['status' => 'ok']);
@@ -188,53 +214,43 @@ class ServeController extends Controller
             return response()->json(['status' => 'ok']);
         }
 
-        if (! $this->claim($delivery, 'impression')) {
-            return response()->json(['status' => 'ok']);
-        }
-
-        // 5. Check uniqueness (dedup)
-        $isUnique = true;
-
-        $dedupKey = "imp:{$vid}:{$request->ad_id}:{$request->unit_id}";
-        $isUnique = Cache::add($dedupKey, true, self::IMPRESSION_WINDOW);
-
-        // 6. Always record impression
-        $parsed = TrackingHelper::parseUserAgent($ua);
-        $country = TrackingHelper::getCountryFromIp($ip);
-
-        Impression::create([
-            'ad_id' => $ad->id,
-            'ad_unit_id' => $adUnit->id,
-            'campaign_id' => $ad->campaign_id,
-            'advertiser_id' => $ad->campaign->advertiser_id,
-            'publisher_id' => $adUnit->publisher_id,
-            'ip' => $ip,
-            'user_agent' => substr($ua, 0, 255),
-            'country' => $country,
-            'device_type' => $parsed['device_type'],
-            'browser' => $parsed['browser'],
-            'os' => $parsed['os'],
-            'is_unique' => $isUnique,
-        ]);
-
-        // 7. Only charge CPM for unique impressions
-        if ($isUnique && $ad->campaign->cpm_bid && $ad->campaign->advertiser) {
-            $cost = $ad->campaign->cpm_bid / 1000;
-            if ($ad->campaign->advertiser->balance >= $cost) {
-                $ad->campaign->increment('spent', $cost);
-                $ad->campaign->advertiser->decrement('balance', $cost);
-
-                $publisher = $adUnit->publisher;
-                $commission = $publisher?->platformCommissionRate() ?? (float) config('reklam.platform_commission');
-                $earning = round($cost * (1 - $commission), 4);
-                if ($publisher) {
-                    $publisher->increment('balance', $earning);
-                    $publisher->increment('total_earned', $earning);
-                }
+        return DB::transaction(function () use ($request, $delivery, $ad, $adUnit, $vid, $ua, $ip) {
+            if (! $this->claim($delivery, 'impression')) {
+                return response()->json(['status' => 'ok']);
             }
-        }
 
-        return response()->json(['status' => 'ok']);
+            // 5. Check uniqueness (dedup)
+            $isUnique = true;
+
+            $dedupKey = "imp:{$vid}:{$request->ad_id}:{$request->unit_id}";
+            $isUnique = Cache::add($dedupKey, true, self::IMPRESSION_WINDOW);
+
+            // 6. Always record impression
+            $parsed = TrackingHelper::parseUserAgent($ua);
+            $country = TrackingHelper::getCountryFromIp($ip);
+
+            Impression::create([
+                'ad_id' => $ad->id,
+                'ad_unit_id' => $adUnit->id,
+                'campaign_id' => $ad->campaign_id,
+                'advertiser_id' => $ad->campaign->advertiser_id,
+                'publisher_id' => $adUnit->publisher_id,
+                'ip' => $ip,
+                'user_agent' => substr($ua, 0, 255),
+                'country' => $country,
+                'device_type' => $parsed['device_type'],
+                'browser' => $parsed['browser'],
+                'os' => $parsed['os'],
+                'is_unique' => $isUnique,
+            ]);
+
+            Delivery::signal($adUnit, $ad->id, 'renders');
+            if ($isUnique && $ad->campaign->cpm_bid) {
+                Delivery::charge($delivery, $ad, $adUnit, 'impression');
+            }
+
+            return response()->json(['status' => 'ok']);
+        });
     }
 
     public function trackClick(Request $request, $adId)
@@ -288,50 +304,39 @@ class ServeController extends Controller
         // 5. Check uniqueness
         $isUnique = true;
 
-        if (! $this->claim($delivery, 'click')) {
-            return redirect($ad->destination_url);
-        }
-        $dedupKey = "click:{$vid}:{$adId}";
-        $isUnique = Cache::add($dedupKey, true, self::CLICK_WINDOW);
-
-        // 6. Always record click
-        $parsed = TrackingHelper::parseUserAgent($ua);
-        $country = TrackingHelper::getCountryFromIp($ip);
-
-        Click::create([
-            'ad_id' => $ad->id,
-            'ad_unit_id' => $adUnit?->id ?? 0,
-            'campaign_id' => $ad->campaign_id,
-            'advertiser_id' => $ad->campaign->advertiser_id,
-            'publisher_id' => $adUnit?->publisher_id ?? 0,
-            'ip' => $ip,
-            'user_agent' => substr($ua, 0, 255),
-            'referrer' => substr($request->header('Referer', ''), 0, 255),
-            'country' => $country,
-            'device_type' => $parsed['device_type'],
-            'browser' => $parsed['browser'],
-            'os' => $parsed['os'],
-            'is_unique' => $isUnique,
-        ]);
-
-        // Only charge CPC for unique clicks
-        if ($isUnique && $ad->campaign->cpc_bid && $ad->campaign->advertiser) {
-            $cost = $ad->campaign->cpc_bid;
-            if ($ad->campaign->advertiser->balance >= $cost) {
-                $ad->campaign->increment('spent', $cost);
-                $ad->campaign->advertiser->decrement('balance', $cost);
-
-                $publisher = $adUnit ? $adUnit->publisher : null;
-                $commission = $publisher?->platformCommissionRate() ?? (float) config('reklam.platform_commission');
-                $earning = round($cost * (1 - $commission), 4);
-                if ($publisher) {
-                    $publisher->increment('balance', $earning);
-                    $publisher->increment('total_earned', $earning);
-                }
+        return DB::transaction(function () use ($request, $delivery, $ad, $adUnit, $vid, $ua, $ip, $adId) {
+            if (! $this->claim($delivery, 'click')) {
+                return redirect($ad->destination_url);
             }
-        }
+            $dedupKey = "click:{$vid}:{$adId}";
+            $isUnique = Cache::add($dedupKey, true, self::CLICK_WINDOW);
 
-        return redirect($ad->destination_url);
+            // 6. Always record click
+            $parsed = TrackingHelper::parseUserAgent($ua);
+            $country = TrackingHelper::getCountryFromIp($ip);
+
+            Click::create([
+                'ad_id' => $ad->id,
+                'ad_unit_id' => $adUnit?->id ?? 0,
+                'campaign_id' => $ad->campaign_id,
+                'advertiser_id' => $ad->campaign->advertiser_id,
+                'publisher_id' => $adUnit?->publisher_id ?? 0,
+                'ip' => $ip,
+                'user_agent' => substr($ua, 0, 255),
+                'referrer' => substr((string) parse_url($request->header('Referer', ''), PHP_URL_HOST), 0, 255),
+                'country' => $country,
+                'device_type' => $parsed['device_type'],
+                'browser' => $parsed['browser'],
+                'os' => $parsed['os'],
+                'is_unique' => $isUnique,
+            ]);
+
+            if ($isUnique && $ad->campaign->cpc_bid) {
+                Delivery::charge($delivery, $ad, $adUnit, 'click');
+            }
+
+            return redirect($ad->destination_url);
+        });
     }
 
     /**

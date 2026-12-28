@@ -293,4 +293,68 @@ class ProductJourneyTest extends TestCase
         Sanctum::actingAs($owner);
         $this->getJson('/api/support')->assertOk()->assertJsonPath('data.data.0.reply', 'Your campaign is waiting for review.');
     }
+
+    public function test_live_ad_survives_revision_until_approval(): void
+    {
+        $i = $this->inventory();
+        $url = '/api/campaigns/'.$i['campaign']->id;
+        $this->putJson($url, $this->payload())->assertOk();
+        $this->assertSame('approved', $i['ad']->fresh()->status);
+        $revision = Ad::where('status', 'pending')->sole();
+        $this->assertSame($i['ad']->id, $revision->replaces_id);
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $this->patchJson('/api/admin/ads/'.$revision->id.'/approve', ['status' => 'approved'])->assertOk();
+        $this->assertSoftDeleted($i['ad']);
+        $this->assertSame('approved', $revision->fresh()->status);
+    }
+
+    public function test_inspector_is_private_and_unbilled(): void
+    {
+        $i = $this->inventory();
+        $url = '/api/workspace/preview/'.$i['unit']->id.'?device=desktop';
+        $this->getJson($url)->assertOk()->assertJsonPath('data.reason', 'eligibleNow')->assertJsonMissingPath('data.token');
+        $this->assertDatabaseCount('slot_activity', 0);
+        $this->assertDatabaseCount('ad_charges', 0);
+        $this->assertNull($i['unit']->fresh()->last_seen_at);
+        $this->owner();
+        $this->getJson($url)->assertForbidden();
+    }
+
+    public function test_delivery_controls_require_a_real_relationship_and_are_reversible(): void
+    {
+        $i = $this->inventory();
+        $campaign = '/api/campaigns/'.$i['campaign']->id.'/source';
+        $block = '/api/workspace/block';
+        $source = ['domain' => 'publisher.example', 'excluded' => true];
+        $target = ['domain' => 'example.com', 'blocked' => true];
+        $this->patchJson($campaign, $source)->assertForbidden();
+        $this->postJson($block, $target)->assertForbidden();
+        $this->withHeaders(['User-Agent' => 'Mozilla/5.0 Chrome/120.0 Desktop', 'Referer' => 'https://publisher.example/story']);
+        $url = '/api/serve?unit='.$i['unit']->id;
+        $token = $this->getJson($url)->json('token');
+        $this->postJson('/api/track/impression', compact('token'))->assertOk();
+        $this->patchJson($campaign, $source)->assertOk();
+        $this->getJson($url)->assertJsonPath('ad', null);
+        $this->patchJson($campaign, ['excluded' => false] + $source)->assertOk();
+        $this->postJson($block, $target)->assertOk();
+        $this->getJson($url)->assertJsonPath('ad', null);
+        $this->postJson($block, ['blocked' => false] + $target)->assertOk();
+        $this->getJson($url)->assertJsonPath('ad.id', $i['ad']->id);
+        $day = now('Asia/Baku')->toDateString();
+        $this->getJson('/api/stats/advertiser?from='.$day.'&to='.$day)->assertOk()->assertJsonCount(24, 'data.hourly')->assertJsonPath('data.totals.impressions', 1);
+    }
+
+    public function test_targeting_uses_declared_site_context_without_guessing(): void
+    {
+        $i = $this->inventory();
+        $unit = $i['unit'];
+        $campaign = $i['campaign'];
+        $campaign->update(['targeting_json' => ['category' => 'news', 'language' => 'az']]);
+        $url = '/api/serve?unit='.$unit->id;
+        $this->getJson($url)->assertJsonPath('ad', null);
+        $this->putJson('/api/sites/'.$i['site']->id, ['name' => 'Site', 'category' => 'news', 'language' => 'az'])->assertOk();
+        $this->getJson($url)->assertJsonPath('ad.id', $i['ad']->id);
+        $campaign->update(['targeting_json' => ['include' => []]]);
+        $this->getJson($url)->assertJsonPath('ad', null);
+    }
 }

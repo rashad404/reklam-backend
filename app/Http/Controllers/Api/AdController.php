@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Ad;
 use App\Models\Campaign;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class AdController extends Controller
 {
@@ -71,12 +72,13 @@ class AdController extends Controller
             'destination_url' => 'sometimes|url:http,https',
         ]);
 
-        $ad->fill($request->only(['title', 'description', 'image_url', 'destination_url']));
-        if ($ad->isDirty()) {
-            $ad->status = 'pending';
-            $ad->review_reason = null;
-        }
-        $ad->save();
+        $ad = DB::transaction(function () use ($ad, $request) {
+            Campaign::lockForUpdate()->findOrFail($ad->campaign_id);
+            $current = Ad::lockForUpdate()->findOrFail($ad->id);
+            abort_if(Ad::where('replaces_id', $current->id)->exists(), 409);
+
+            return $current->revise($request->only(['title', 'description', 'image_url', 'destination_url']));
+        });
 
         return response()->json([
             'status' => 'success',

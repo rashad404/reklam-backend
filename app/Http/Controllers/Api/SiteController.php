@@ -56,7 +56,7 @@ class SiteController extends Controller
     public function update(Request $request, Site $site)
     {
         $this->authorizeOwner($request, $site);
-        $site->update($request->validate(['name' => 'required|string|max:255']));
+        $site->update($request->validate(['name' => 'required|string|max:255', 'category' => ['nullable', Site::CATEGORY], 'language' => ['nullable', Site::LANGUAGE]]));
 
         return response()->json(['data' => $site->fresh()]);
     }

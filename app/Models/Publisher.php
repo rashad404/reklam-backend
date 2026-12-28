@@ -15,8 +15,8 @@ class Publisher extends Model
         'approved_at' => 'datetime',
         'commission_free_started_at' => 'immutable_datetime',
         'commission_free_until' => 'immutable_datetime',
-        'balance' => 'decimal:2',
-        'total_earned' => 'decimal:2',
+        'balance' => 'decimal:9',
+        'total_earned' => 'decimal:9',
     ];
 
     protected $appends = ['commission_offer'];

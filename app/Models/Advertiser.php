@@ -11,8 +11,8 @@ class Advertiser extends Model
     ];
 
     protected $casts = [
-        'balance' => 'decimal:2',
-        'total_spent' => 'decimal:2',
+        'balance' => 'decimal:9',
+        'total_spent' => 'decimal:9',
     ];
 
     public function user()

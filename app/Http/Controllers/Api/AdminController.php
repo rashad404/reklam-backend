@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Ad;
 use App\Models\Advertiser;
+use App\Models\Campaign;
 use App\Models\Click;
 use App\Models\Impression;
 use App\Models\Publisher;
@@ -57,6 +58,14 @@ class AdminController extends Controller
             abort_unless($subject->verified_at, 422, 'Verify site ownership before approval.');
         }
         DB::transaction(function () use ($request, $subject, $data, $type) {
+            if ($type === 'ad') {
+                Campaign::lockForUpdate()->findOrFail($subject->campaign_id);
+                $current = Ad::lockForUpdate()->findOrFail($subject->id);
+                abort_unless($current->getAttributes() === $subject->getAttributes(), 409);
+                if ($data['status'] === 'approved' && $subject->replaces_id) {
+                    Ad::where('campaign_id', $subject->campaign_id)->whereKey($subject->replaces_id)->delete();
+                }
+            }
             $subject->status = $data['status'];
             $subject->review_reason = $data['reason'] ?? null;
             if ($type === 'site') {
