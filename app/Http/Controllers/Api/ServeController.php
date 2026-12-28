@@ -69,9 +69,10 @@ class ServeController extends Controller
         if ($ads->isEmpty()) {
             return response()->json(['ad' => null]);
         }
-        // Choose a pricing pool first. Raw CPC and CPM bids are never compared.
-        $groups = $ads->groupBy(fn ($ad) => $ad->campaign->cpc_bid ? 'cpc' : 'cpm')->values();
-        $ad = $this->selectByWeight($groups->random());
+        $ad = $this->chooseForPage($ads, $adUnit, $request->query('page'));
+        if (! $ad) {
+            return response()->json(['ad' => null])->header('Cache-Control', 'no-store');
+        }
         Delivery::signal($adUnit, $ad->id, 'fills');
         $payload = ['kind' => $ad->campaign->cpc_bid ? 'click' : 'impression', 'price' => Delivery::price($ad->campaign), 'id' => (string) Str::uuid(), 'ad' => $ad->id, 'unit' => $adUnit->id, 'exp' => time() + 900];
         $proof = null;
@@ -129,6 +130,11 @@ class ServeController extends Controller
             return false;
         }
         $c = $ad->campaign;
+        // Broad public information only. Never infer a medical or financial interest.
+        if (in_array($unit->servingHost(), ['derman.az', 'elek.tv', 'kredit.az'], true)
+            && (isset($c->targeting_json['category']) || ! empty($c->targeting_json['include']))) {
+            return false;
+        }
         if ($c && $c->advertiser && ! Delivery::funded($c, $c->advertiser)) {
             return false;
         }
@@ -371,6 +377,32 @@ class ServeController extends Controller
     /**
      * Weighted random: higher bid = shown more, but never 0% for low bidders
      */
+    private function chooseForPage($ads, AdUnit $unit, mixed $page): ?Ad
+    {
+        $host = $unit->servingHost();
+        $rotate = is_string($page) && Str::isUuid($page)
+            && (in_array($unit->id, config('reklam.network_units', []), true)
+                || in_array($host, ['football.biz', 'bugun.az'], true));
+        while ($ads->isNotEmpty()) {
+            // Choose the pricing pool first. CPC and CPM bids are never compared.
+            $groups = $ads->groupBy(fn ($ad) => $ad->campaign->cpc_bid ? 'cpc' : 'cpm')->values();
+            $ad = $this->selectByWeight($groups->random());
+            if (! $rotate) {
+                return $ad;
+            }
+
+            // Concurrent slots share a nonce. Reserve a brand even across different campaign sizes.
+            $domain = rtrim(Site::hostOf($ad->destination_url), '.');
+            $key = 'placement:'.hash('sha256', $host.'|'.strtolower($page).'|'.$domain);
+            if (Cache::add($key, true, 900)) {
+                return $ad;
+            }
+            $ads = $ads->reject(fn ($candidate) => rtrim(Site::hostOf($candidate->destination_url), '.') === $domain);
+        }
+
+        return null;
+    }
+
     private function selectByWeight($ads)
     {
         if ($ads->count() === 1) {

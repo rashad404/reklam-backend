@@ -140,6 +140,36 @@ class ProductJourneyTest extends TestCase
         $this->withHeader('Referer', 'https://publisher.example')->getJson($url)->assertJsonPath('ad', null);
     }
 
+    public function test_network_slots_share_destination_exclusions_for_one_page_only(): void
+    {
+        $i = $this->inventory();
+        $second = $i['unit']->replicate();
+        $second->name = 'Second';
+        $second->save();
+        config(['reklam.network_units' => [$i['unit']->id, $second->id]]);
+        $this->withHeader('Referer', 'https://publisher.example/');
+        $page = (string) Str::uuid();
+        $url = '/api/serve?page='.$page.'&unit=';
+        $this->getJson($url.$i['unit']->id)->assertJsonPath('ad.id', $i['ad']->id);
+        $other = $i['ad']->replicate();
+        $other->destination_url = 'https://www.example.com/sale';
+        $other->save();
+        $this->getJson($url.$second->id)->assertJsonPath('ad', null);
+        $other->update(['destination_url' => 'https://other.example']);
+        $this->getJson($url.$second->id)->assertJsonPath('ad.id', $other->id);
+        $this->getJson('/api/serve?page='.Str::uuid().'&unit='.$second->id)->assertJsonStructure(['ad' => ['id']]);
+    }
+
+    public function test_general_information_placements_exclude_site_targeting(): void
+    {
+        $i = $this->inventory();
+        $i['site']->update(['host' => 'derman.az', 'url' => 'https://derman.az']);
+        $url = '/api/serve?unit='.$i['unit']->id;
+        $this->withHeader('Referer', 'https://derman.az/')->getJson($url)->assertJsonPath('ad.id', $i['ad']->id);
+        $i['campaign']->update(['targeting_json' => ['include' => ['derman.az']]]);
+        $this->getJson($url)->assertJsonPath('ad', null);
+    }
+
     public function test_network_units_skip_their_own_project_only(): void
     {
         $i = $this->inventory();

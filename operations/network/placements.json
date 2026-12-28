@@ -1,0 +1,28 @@
+{
+    "vote.az": ["ugn/vote.az.ug2.news", ".frontPage .frontAwards"],
+    "yaxin.az": ["ugn/yaxin.az.ug2.news", ".citybook > .rail"],
+    "menzil.az": ["ugn/menzil.az.ug2.news", ".feed .grid"],
+    "ara.az": ["ugn/ara.az.ug2.news", "#results"],
+    "sayt.az": ["websiteca/websiteca.com", "#home-articles"],
+    "ureb.com": ["websiteca/ureb.com.websiteca.com", "#features"],
+    "livescore.az": ["lives/football.biz", ".az-score-page .ux-league"],
+    "flip.az": ["ugn/flip.az.ug2.news", "main section.feed"],
+    "elek.tv": ["ugn/elek.tv.ug2.news", ".landing-page .landing-section"],
+    "toy.az": ["websiteca/toy.websiteca.com", "main section.row"],
+    "derman.az": [
+        "websiteca/derman.az.websiteca.com",
+        "main#content section[class*=home_facts__]"
+    ],
+    "bol.az": [
+        "websiteca/bol.az.websiteca.com",
+        "main#content section[class*='home_row__']"
+    ],
+    "telefon.az": [
+        "websiteca/telefon.az.websiteca.com",
+        "main#content section[class*='home_row__']"
+    ],
+    "task.az": ["ugn/task.az.ug2.news", "main > div > section:nth-of-type(2)"],
+    "kredit.az": ["websiteca/kredit.az.websiteca.com", "main.pt-8"],
+    "reklam.biz": ["ugn/reklam.biz.ug2.news", "main #home-budget"],
+    "satis.az": ["ugn/satis.az.ug2.news", "main #demo"]
+}
