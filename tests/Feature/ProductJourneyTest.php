@@ -140,6 +140,21 @@ class ProductJourneyTest extends TestCase
         $this->withHeader('Referer', 'https://publisher.example')->getJson($url)->assertJsonPath('ad', null);
     }
 
+    public function test_network_units_skip_their_own_project_only(): void
+    {
+        $i = $this->inventory();
+        $url = '/api/serve?unit='.$i['unit']->id;
+        $this->withHeader('Referer', 'https://publisher.example/news');
+        $i['ad']->update(['destination_url' => 'https://www.Publisher.example/offer']);
+        $this->getJson($url)->assertJsonPath('ad.id', $i['ad']->id);
+        config(['reklam.network_units' => [$i['unit']->id]]);
+        $this->getJson($url)->assertJsonPath('ad', null);
+        $i['ad']->update(['destination_url' => 'https://publisher.example./']);
+        $this->getJson($url)->assertJsonPath('ad', null);
+        $i['ad']->update(['destination_url' => 'https://example.com/']);
+        $this->getJson($url)->assertJsonPath('ad.id', $i['ad']->id);
+    }
+
     public function test_placement_serves_only_on_its_own_verified_site(): void
     {
         $i = $this->inventory();

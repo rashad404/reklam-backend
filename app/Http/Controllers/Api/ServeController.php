@@ -89,6 +89,10 @@ class ServeController extends Controller
         if (! config('reklam.delivery_enabled') || ! $ad || ! $unit || $ad->status !== 'approved' || $unit->status !== 'active') {
             return false;
         }
+        if (in_array($unit->id, config('reklam.network_units', []), true)
+            && rtrim(Site::hostOf($ad->destination_url), '.') === rtrim($unit->servingHost(), '.')) {
+            return false;
+        }
         $c = $ad->campaign;
         if ($c && ($c->daily_budget || ! empty($c->targeting_json))) {
             return false;
