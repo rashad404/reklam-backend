@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\Delivery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -147,6 +148,158 @@ class PublisherOfferTest extends TestCase
         $this->travel(1)->second();
         $this->getJson($url)->assertJsonPath('ad.id', $ad->id);
         $this->assertEquals(1, $c->fresh()->spent);
+    }
+
+    private function trackedOffer(AdUnit $unit, ?string $page = null): array
+    {
+        return $this->getJson('/api/serve?unit='.$unit->id.'&page='.($page ?? Str::uuid()))->assertOk()->json();
+    }
+
+    private function activate(array $offer): void
+    {
+        $this->post('/api/track/activation', ['token' => $offer['token'], 'proof' => $offer['proof']], ['Origin' => 'https://publisher.example'])->assertNoContent();
+    }
+
+    public function test_enforcement_redirects_without_charging_an_unverified_click(): void
+    {
+        config(['reklam.click_quality' => 'enforce']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $offer = $this->trackedOffer($unit);
+        $this->get($offer['ad']['click_url'])->assertRedirect('https://example.com');
+        $this->assertDatabaseCount('ad_charges', 0);
+        $this->travel(2)->minutes();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertDatabaseHas('click_reviews', ['status' => 'invalid']);
+        $this->assertEquals(100, $a->fresh()->balance);
+        $this->assertEquals(0, $p->fresh()->balance);
+    }
+
+    public function test_delayed_signals_settle_once_without_waiting_for_a_visibility_timer(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-28 10:00:00', 'UTC'));
+        config(['reklam.click_quality' => 'enforce']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $offer = $this->trackedOffer($unit);
+        $this->get($offer['ad']['click_url'])->assertRedirect('https://example.com');
+        $this->get($offer['ad']['click_url'])->assertRedirect();
+        $this->activate($offer);
+        $this->activate($offer);
+        $this->postJson('/api/track/impression', ['token' => $offer['token']])->assertOk();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertDatabaseCount('ad_charges', 0);
+        $this->travel(2)->minutes();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertDatabaseCount('click_reviews', 1);
+        $this->assertDatabaseHas('click_reviews', ['status' => 'valid', 'billed' => true]);
+        $this->assertDatabaseCount('ad_charges', 1);
+        $this->assertEquals(99, $a->fresh()->balance);
+        $this->assertEquals(1, $p->fresh()->balance);
+    }
+
+    public function test_scanner_following_a_visible_link_cannot_supply_activation_from_url_alone(): void
+    {
+        config(['reklam.click_quality' => 'enforce']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $offer = $this->trackedOffer($unit);
+        $token = $offer['token'];
+        $this->postJson('/api/track/impression', compact('token'));
+        $this->postJson('/api/track/viewable', compact('token'));
+        $this->activate(array_replace($offer, ['proof' => 'wrong']));
+        $this->post('/api/track/activation', ['token' => $token, 'proof' => $offer['proof']], ['Origin' => 'https://other.example'])->assertNoContent();
+        $this->get($offer['ad']['click_url'])->assertRedirect();
+        $this->travel(2)->minutes();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertDatabaseHas('click_reviews', ['status' => 'suspicious', 'viewed' => true, 'activated' => false]);
+        $this->assertDatabaseCount('ad_charges', 0);
+    }
+
+    public function test_shadow_reviews_cannot_be_billed_again_after_switching_modes(): void
+    {
+        config(['reklam.click_quality' => 'shadow']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $offer = $this->trackedOffer($unit);
+        $this->get($offer['ad']['click_url'])->assertRedirect();
+        $this->assertDatabaseCount('ad_charges', 1);
+        config(['reklam.click_quality' => 'enforce']);
+        $this->travel(2)->minutes();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertDatabaseHas('click_reviews', ['status' => 'invalid', 'mode' => 'shadow', 'billed' => true]);
+        $this->artisan('traffic:quality', ['--day' => now()->subMinutes(2)->timezone('Asia/Baku')->toDateString()])
+            ->expectsOutputToContain('publisher.example')->assertSuccessful();
+        $this->artisan('traffic:quality', ['--day' => now()->subMinutes(2)->timezone('Asia/Baku')->toDateString()])->expectsOutputToContain('no_render_or_activation')->assertSuccessful();
+        $this->artisan('traffic:quality', ['--day' => '2026-02-30'])->assertExitCode(2);
+        $this->assertDatabaseCount('ad_charges', 1);
+    }
+
+    public function test_three_cross_network_clicks_on_one_page_are_held(): void
+    {
+        config(['reklam.click_quality' => 'enforce']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $page = (string) Str::uuid();
+        foreach ([1, 2, 3] as $i) {
+            $this->withServerVariables(['REMOTE_ADDR' => "192.0.2.$i"]);
+            $offer = $this->trackedOffer($unit, $page);
+            $this->postJson('/api/track/impression', ['token' => $offer['token']])->assertOk();
+            $this->activate($offer);
+            $this->get($offer['ad']['click_url'])->assertRedirect();
+        }
+        $this->travel(2)->minutes();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertSame(3, DB::table('click_reviews')->where('reason', 'page_burst')->count());
+        $this->assertDatabaseCount('ad_charges', 0);
+    }
+
+    public function test_pending_charges_do_not_cross_baku_midnight_or_accept_changed_bids(): void
+    {
+        config(['reklam.click_quality' => 'enforce']);
+        $this->travelTo(Carbon::parse('2026-12-28 19:54:00', 'UTC'));
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        foreach ([1, 2] as $i) {
+            $this->withServerVariables(['REMOTE_ADDR' => "192.0.2.$i"]);
+            $offer = $this->trackedOffer($unit);
+            $this->postJson('/api/track/impression', ['token' => $offer['token']]);
+            $this->activate($offer);
+            $this->get($offer['ad']['click_url'])->assertRedirect();
+            if ($i === 1) {
+                $c->update(['cpc_bid' => '0.01']);
+            }
+            $this->travel(3)->minutes();
+            $this->artisan('traffic:review')->assertSuccessful();
+            $this->assertDatabaseCount('ad_charges', 0);
+        }
+        $this->assertSame(2, DB::table('click_reviews')->where('status', 'valid')->count());
+    }
+
+    public function test_a_tracking_write_failure_never_prevents_navigation_or_charges(): void
+    {
+        config(['reklam.click_quality' => 'enforce']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $offer = $this->trackedOffer($unit);
+        DB::table('click_reviews')->insert([
+            'delivery_id' => json_decode(Crypt::decryptString($offer['token']), true)['id'],
+            'click_id' => 999, 'publisher_id' => $p->id, 'price' => 1,
+            'same_browser' => false, 'mode' => 'enforce', 'created_at' => now(),
+        ]);
+        $this->get($offer['ad']['click_url'])->assertRedirect('https://example.com');
+        $this->assertDatabaseCount('ad_charges', 0);
+    }
+
+    public function test_browser_change_held_and_page_identifier_removed_after_one_day(): void
+    {
+        config(['reklam.click_quality' => 'enforce']);
+        [$p, $a, $c, $ad, $unit] = $this->inventory('cpc');
+        $offer = $this->trackedOffer($unit);
+        $this->postJson('/api/track/impression', ['token' => $offer['token']]);
+        $this->activate($offer);
+        $this->withHeaders(['User-Agent' => 'Mozilla/5.0 A different browser'])->get($offer['ad']['click_url'])->assertRedirect();
+        $this->travel(2)->minutes();
+        $this->artisan('traffic:review')->assertSuccessful();
+        $this->assertDatabaseHas('click_reviews', ['reason' => 'browser_changed', 'billed' => false]);
+        $this->assertNotNull(DB::table('click_reviews')->value('page_id'));
+        $this->travel(2)->days();
+        $this->artisan('traffic:retain --apply')->assertSuccessful();
+        $this->assertDatabaseHas('click_reviews', ['reason' => 'browser_changed', 'page_id' => null]);
     }
 
     private function inventory(string $type): array

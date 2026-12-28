@@ -9,3 +9,5 @@ Schedule::command('stats:aggregate')->hourly()->withoutOverlapping();
 Schedule::command('stats:aggregate', ['--date' => now('Asia/Baku')->subDay()->toDateString()])->dailyAt('01:00')->timezone('Asia/Baku')->withoutOverlapping();
 
 Schedule::command('traffic:retain --apply')->dailyAt('03:00')->timezone('Asia/Baku')->withoutOverlapping();
+
+Schedule::command('traffic:review')->everyMinute()->withoutOverlapping(10);

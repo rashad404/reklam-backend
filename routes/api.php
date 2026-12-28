@@ -115,6 +115,7 @@ Route::middleware('auth:sanctum')->group(function () {
 |--------------------------------------------------------------------------
 */
 Route::get('/serve', [ServeController::class, 'serve'])->middleware('throttle:120,1');
+Route::post('/track/activation', [ServeController::class, 'trackActivation']);
 Route::post('/track/viewable', [ServeController::class, 'trackViewable']);
 Route::post('/track/impression', [ServeController::class, 'trackImpression']);
 Route::get('/track/click/{adId}', [ServeController::class, 'trackClick']);

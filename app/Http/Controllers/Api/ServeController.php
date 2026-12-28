@@ -9,6 +9,7 @@ use App\Models\AdUnit;
 use App\Models\Click;
 use App\Models\Impression;
 use App\Models\Site;
+use App\Services\ClickQuality;
 use App\Services\Delivery;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -73,12 +74,22 @@ class ServeController extends Controller
         $ad = $this->selectByWeight($groups->random());
         Delivery::signal($adUnit, $ad->id, 'fills');
         $payload = ['kind' => $ad->campaign->cpc_bid ? 'click' : 'impression', 'price' => Delivery::price($ad->campaign), 'id' => (string) Str::uuid(), 'ad' => $ad->id, 'unit' => $adUnit->id, 'exp' => time() + 900];
+        $proof = null;
+        if ($payload['kind'] === 'click') {
+            // The proof is sent only to the rendering script, never in the redirect URL.
+            $proof = Str::random(32);
+            $page = $request->query('page');
+            $payload['page'] = is_string($page) && Str::isUuid($page) ? $page : null;
+            $payload['proof'] = $proof;
+            $payload['browser'] = ClickQuality::browser($request, $payload['id']);
+            $payload['host'] = $adUnit->servingHost();
+        }
         $token = Crypt::encryptString(json_encode($payload));
 
         return response()->json(['ad' => [
             'id' => $ad->id, 'title' => $ad->title, 'description' => $ad->description, 'image_url' => $ad->image_url,
             'format' => $ad->ad_format, 'click_url' => url('/api/track/click/'.$ad->id).'?token='.urlencode($token),
-        ], 'unit_id' => $adUnit->id, 'token' => $token])->header('Cache-Control', 'no-store');
+        ], 'unit_id' => $adUnit->id, 'token' => $token, 'proof' => $proof])->header('Cache-Control', 'no-store');
     }
 
     private function inventory(AdUnit $adUnit, string $device): array
@@ -151,6 +162,20 @@ class ServeController extends Controller
         return DB::table('delivery_events')->insertOrIgnore([
             'delivery_id' => $delivery['id'], 'kind' => $kind, 'created_at' => now(),
         ]) === 1;
+    }
+
+    public function trackActivation(Request $request)
+    {
+        $p = $this->delivery($request);
+        $proof = $request->input('proof');
+        $origin = $request->header('Origin');
+        if (isset($p['proof'], $p['host'], $p['browser']) && is_string($proof)
+            && hash_equals($p['proof'], $proof) && $origin && $this->isReferrerValid($origin, $p['host'])
+            && $p['browser'] === ClickQuality::browser($request, $p['id'])) {
+            $this->claim($p, 'activation');
+        }
+
+        return response()->noContent();
     }
 
     public function trackViewable(Request $request)
@@ -261,11 +286,20 @@ class ServeController extends Controller
             return redirect('/');
         }
 
+        // Laravel runs this after sending the redirect. Tracking failures cannot block navigation.
+        defer(fn () => $this->recordClick($request, $ad));
+
+        return redirect($ad->destination_url);
+    }
+
+    private function recordClick(Request $request, Ad $ad): void
+    {
+        $adId = $ad->id;
         $ip = $this->getClientIp($request);
         $ua = $request->userAgent() ?? '';
         $delivery = $this->delivery($request);
         if (! $delivery || (int) $delivery['ad'] !== (int) $adId) {
-            return redirect($ad->destination_url);
+            return;
         }
         $vid = hash('sha256', $ip.'|'.$ua);
         $unitId = $delivery['unit'];
@@ -273,14 +307,14 @@ class ServeController extends Controller
 
         // 1. Bot check
         if ($this->isBot($ua)) {
-            return redirect($ad->destination_url);
+            return;
         }
 
         // 2. Validate visitor ID signature
         if (! $this->eligible($ad, $adUnit)) {
             Log::info('Click rejected: invalid vid', ['vid' => $vid, 'ip' => $ip, 'ad' => $adId]);
 
-            return redirect($ad->destination_url);
+            return;
         }
 
         // 3. Rate limit per IP
@@ -288,7 +322,7 @@ class ServeController extends Controller
         Cache::add($rateKey, 0, 60);
         $rateCount = Cache::increment($rateKey);
         if ($rateCount >= self::CLICK_RATE_LIMIT) {
-            return redirect($ad->destination_url);
+            return;
         }
 
         // 4. Referrer check
@@ -297,16 +331,13 @@ class ServeController extends Controller
             if (! $this->isReferrerValid($referrer, $adUnit->servingHost())) {
                 Log::info('Click referrer mismatch', ['referrer' => $referrer, 'unit' => $adUnit->servingHost(), 'ip' => $ip]);
 
-                return redirect($ad->destination_url);
+                return;
             }
         }
 
-        // 5. Check uniqueness
-        $isUnique = true;
-
-        return DB::transaction(function () use ($request, $delivery, $ad, $adUnit, $vid, $ua, $ip, $adId) {
+        DB::transaction(function () use ($request, $delivery, $ad, $adUnit, $vid, $ua, $ip, $adId) {
             if (! $this->claim($delivery, 'click')) {
-                return redirect($ad->destination_url);
+                return;
             }
             $dedupKey = "click:{$vid}:{$adId}";
             $isUnique = Cache::add($dedupKey, true, self::CLICK_WINDOW);
@@ -315,7 +346,7 @@ class ServeController extends Controller
             $parsed = TrackingHelper::parseUserAgent($ua);
             $country = TrackingHelper::getCountryFromIp($ip);
 
-            Click::create([
+            $click = Click::create([
                 'ad_id' => $ad->id,
                 'ad_unit_id' => $adUnit?->id ?? 0,
                 'campaign_id' => $ad->campaign_id,
@@ -331,11 +362,9 @@ class ServeController extends Controller
                 'is_unique' => $isUnique,
             ]);
 
-            if ($isUnique && $ad->campaign->cpc_bid) {
-                Delivery::charge($delivery, $ad, $adUnit, 'click');
+            if ($ad->campaign->cpc_bid && ($delivery['kind'] ?? null) === 'click') {
+                ClickQuality::record($click, $delivery, $request, $ad, $adUnit);
             }
-
-            return redirect($ad->destination_url);
         });
     }
 

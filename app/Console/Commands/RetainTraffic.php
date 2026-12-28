@@ -29,6 +29,7 @@ class RetainTraffic extends Command
             }
         }
         if ($this->option('apply')) {
+            DB::table('click_reviews')->whereNotNull('page_id')->where('created_at', '<', now()->subDay())->update(['page_id' => null]);
             DB::table('delivery_events')->where('created_at', '<', now()->subDay())->delete();
         }
 
