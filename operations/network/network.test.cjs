@@ -94,6 +94,7 @@ function fixture(url, html, width = 1440, fill = true) {
                           token: "mock",
                           unit_id: unit,
                           ad: {
+                              title: "Maşınını satırsan?",
                               format: "banner_" + format,
                               image_url:
                                   api + "/storage/ads/" + format + ".webp",
@@ -197,6 +198,8 @@ for (const width of [320, 375, 390, 440, 600, 768, 900, 1440])
             for (const box of f.boxes()) {
                 assert.equal(box.clientWidth, Math.min(width - 28, width < 768 ? 480 : 970));
                 assert.equal(box.shadowRoot.querySelector("div"), null);
+                assert.equal(box.shadowRoot.querySelector(".mobile span")?.textContent,
+                    width < 768 ? "Maşınını satırsan?" : undefined);
                 assert.equal(box.shadowRoot.querySelector("img").naturalWidth, width < 768 ? 320 : 728);
                 assert.equal(
                     box.previousElementSibling.dataset.y !==

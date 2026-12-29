@@ -25,6 +25,10 @@
         const style = document.createElement("style");
         style.textContent =
             "a{display:block;width:100%;margin:auto;}a:focus-visible{outline:3px solid #4677d7;outline-offset:2px}img{width:100%;height:auto;display:block;border-radius:5px}small{display:block;font:11px/18px Arial,sans-serif;text-align:right;letter-spacing:0;color:inherit;opacity:.82}small a{width:fit-content;margin:0 0 0 auto;color:inherit;text-decoration:none}small a:hover{text-decoration:underline}";
+        style.textContent +=
+            ".mobile{height:100px;display:flex;flex-direction:column;overflow:hidden;border-radius:6px;background:white;color:#161922;text-decoration:none}" +
+            ".mobile img{border-radius:0;flex:none}.mobile strong{display:flex;align-items:center;justify-content:space-between;flex:1;min-height:0;padding:0 12px;gap:10px;font:600 14px/1.2 Arial,sans-serif;box-shadow:inset 0 0 0 1px #16192220;border-radius:0 0 6px 6px}" +
+            ".mobile span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mobile strong:after{content:'';width:7px;height:7px;border-top:2px solid;border-right:2px solid;transform:rotate(45deg);flex:none}";
         root.append(style);
         const options = {
             credentials: "omit",
@@ -138,6 +142,16 @@
                 link.target = "_blank";
                 link.rel = "sponsored noopener noreferrer";
                 link.append(image);
+                if (format === "320x50" && ad.title?.trim()) {
+                    // Keep the artwork intact. Use the approved headline for the remaining space.
+                    link.className = "mobile";
+                    image.alt = "";
+                    const row = document.createElement("strong");
+                    const title = document.createElement("span");
+                    title.textContent = ad.title;
+                    row.append(title);
+                    link.append(row);
+                }
                 if (data.proof) {
                     let sent = false;
                     const activate = (event) => {
@@ -209,7 +223,8 @@
         }
         // Reserve the scaled banner and credit even if the container resizes before load.
         const placeholder = document.createElement("div");
-        placeholder.style.aspectRatio = w + " / " + h;
+        if (format === "320x50") placeholder.style.height = "100px";
+        else placeholder.style.aspectRatio = w + " / " + h;
         placeholder.style.paddingBottom = "18px";
         root.append(placeholder);
         observer = new IntersectionObserver(
