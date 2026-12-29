@@ -25,21 +25,19 @@
         const style = document.createElement("style");
         style.textContent =
             "a{display:block;width:100%;margin:auto;}a:focus-visible{outline:3px solid #4677d7;outline-offset:2px}img{width:100%;height:auto;display:block;border-radius:5px}small{display:block;font:11px/18px Arial,sans-serif;text-align:right;letter-spacing:0;color:inherit;opacity:.82}small a{width:fit-content;margin:0 0 0 auto;color:inherit;text-decoration:none}small a:hover{text-decoration:underline}";
-        style.textContent +=
-            ".mobile{height:100px;display:flex;flex-direction:column;overflow:hidden;border-radius:6px;background:white;color:#161922;text-decoration:none}" +
-            ".mobile img{border-radius:0;flex:none}.mobile strong{display:flex;align-items:center;justify-content:space-between;flex:1;min-height:0;padding:0 12px;gap:10px;font:600 14px/1.2 Arial,sans-serif;box-shadow:inset 0 0 0 1px #16192220;border-radius:0 0 6px 6px}" +
-            ".mobile span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mobile strong:after{content:'';width:7px;height:7px;border-top:2px solid;border-right:2px solid;transform:rotate(45deg);flex:none}";
+        style.textContent += "img.mobile{height:100px;object-fit:cover}";
         root.append(style);
         const options = {
             credentials: "omit",
             referrerPolicy: "origin",
             cache: "no-store",
         };
-        let observer, view, timeout, controller;
+        let observer, view, timeout, controller, resize;
         let stopped = false;
         function stop() {
             stopped = true;
             observer?.disconnect();
+            resize?.disconnect();
 
             view?.disconnect();
             clearTimeout(timeout);
@@ -122,8 +120,28 @@
                 const image = new Image();
                 image.alt = ad.title || label;
                 image.referrerPolicy = "no-referrer";
-                image.src = local ? "/rb-public" + url.pathname : url.href;
-                await image.decode();
+                // Portfolio artwork is exported at 2x for each column width.
+                // Unrelated advertisers keep the image they supplied.
+                const src = local ? "/rb-public" + url.pathname : url.href;
+                const art = format === "320x50" && url.origin === api &&
+                    url.pathname.match(/^\/storage\/ads\/rb26-([a-z-]+)-320x50\.webp$/);
+                const widths = [260, 300, 340, 380, 420, 460, 480];
+                const nearest = () => {
+                    const width = box.clientWidth;
+                    return widths.reduce((a, b) => Math.abs(b - width) < Math.abs(a - width) ? b : a);
+                };
+                const variant = width => (local ? "/rb-public" : api) +
+                    "/storage/ads/rb100-" + art[1] + "-" + width + "x100.webp";
+                let selected = art && nearest();
+                image.src = selected ? variant(selected) : src;
+                try {
+                    await image.decode();
+                } catch (err) {
+                    if (!selected || stopped) throw err;
+                    selected = null;
+                    image.src = src;
+                    await image.decode();
+                }
                 if (
                     !box.isConnected ||
                     !box.offsetWidth ||
@@ -133,7 +151,8 @@
                     return stop();
                 if (
                     !image.naturalWidth ||
-                    Math.abs(image.naturalWidth / image.naturalHeight - w / h) >
+                    Math.abs(image.naturalWidth / image.naturalHeight -
+                        (selected ? selected / 100 : w / h)) >
                         0.1
                 )
                     return stop();
@@ -142,15 +161,25 @@
                 link.target = "_blank";
                 link.rel = "sponsored noopener noreferrer";
                 link.append(image);
-                if (format === "320x50" && ad.title?.trim()) {
-                    // Keep the artwork intact. Use the approved headline for the remaining space.
-                    link.className = "mobile";
-                    image.alt = "";
-                    const row = document.createElement("strong");
-                    const title = document.createElement("span");
-                    title.textContent = ad.title;
-                    row.append(title);
-                    link.append(row);
+                if (selected) {
+                    image.className = "mobile";
+                    if (window.ResizeObserver) {
+                        resize = new ResizeObserver(() => {
+                            if (!box.clientWidth || stopped || selected === nearest()) return;
+                            const width = nearest();
+                            const next = new Image();
+                            next.referrerPolicy = "no-referrer";
+                            next.src = variant(width);
+                            next.decode().then(() => {
+                                if (!stopped && width === nearest() && next.naturalWidth === width * 2 &&
+                                    next.naturalHeight === 200) {
+                                    selected = width;
+                                    image.src = next.src;
+                                }
+                            }).catch(() => {}); // Keep the last complete image.
+                        });
+                        resize.observe(box);
+                    }
                 }
                 if (data.proof) {
                     let sent = false;

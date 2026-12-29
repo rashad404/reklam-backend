@@ -97,7 +97,8 @@ function fixture(url, html, width = 1440, fill = true) {
                               title: "Maşınını satırsan?",
                               format: "banner_" + format,
                               image_url:
-                                  api + "/storage/ads/" + format + ".webp",
+                                  api + "/storage/ads/" +
+                                  (host === "livescore.az" ? "rb26-ara-az-" : "") + format + ".webp",
                               click_url: api + "/api/track/click/1",
                           },
                       }
@@ -198,8 +199,7 @@ for (const width of [320, 375, 390, 440, 600, 768, 900, 1440])
             for (const box of f.boxes()) {
                 assert.equal(box.clientWidth, Math.min(width - 28, width < 768 ? 480 : 970));
                 assert.equal(box.shadowRoot.querySelector("div"), null);
-                assert.equal(box.shadowRoot.querySelector(".mobile span")?.textContent,
-                    width < 768 ? "Maşınını satırsan?" : undefined);
+                assert.equal(box.shadowRoot.querySelector("a").textContent, "");
                 assert.equal(box.shadowRoot.querySelector("img").naturalWidth, width < 768 ? 320 : 728);
                 assert.equal(
                     box.previousElementSibling.dataset.y !==
@@ -458,6 +458,10 @@ for (const [lang, credit] of [["az","Reklam.biz"], ["ru","Реклама от Re
         await f.load();
         const first = f.boxes();
         assert.equal(first.length, 2);
+        const banner = first[0].shadowRoot.querySelector("a");
+        assert.equal(banner.textContent, "");
+        assert.equal(banner.children.length, 1);
+        assert.match(banner.querySelector("img.mobile").src, /rb100-ara-az-340x100.webp$/);
         assert.equal(first[0].shadowRoot.querySelector("small a").textContent, credit);
         board.innerHTML = scores;
         await f.load();
