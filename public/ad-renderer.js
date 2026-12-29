@@ -25,9 +25,14 @@
       var description=document.createElement('div');description.textContent=ad.description||'';description.style.cssText='font-size:13px;line-height:1.5;color:#52606e';text.appendChild(description);link.appendChild(text);
     }
     frame.appendChild(link);
-    var label=document.createElement('a');label.href='https://reklam.biz/';label.target='_blank';label.rel='noopener noreferrer';label.textContent=(options.label||'Advertisement')+' - Reklam.biz';
+    var label=document.createElement('a');label.href='https://reklam.biz/';label.target='_blank';label.rel='noopener noreferrer';var lang=(document.documentElement.lang||'').split('-')[0];
+    label.textContent=lang==='az'?'Reklam.biz':lang==='ru'?'Реклама от Reklam.biz':'Ad by Reklam.biz';
     label.style.cssText='position:absolute;bottom:0;right:0;padding:3px 6px;background:#fff;color:#485563;font-size:10px;line-height:1.25;text-decoration:none;';frame.appendChild(label);
-    container.replaceChildren(frame);
+    if(options.creditBelow && size) {
+      label.style.cssText='display:block;width:fit-content;margin-left:auto;font:11px/18px Arial,sans-serif;color:inherit;opacity:.82;text-decoration:none;';
+      container.style.aspectRatio='auto';
+      container.replaceChildren(frame,label);
+    } else container.replaceChildren(frame);
     if(!(size&&ad.image_url)&&options.onReady) options.onReady();
     return frame;
   }

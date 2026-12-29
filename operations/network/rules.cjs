@@ -144,11 +144,11 @@ const rules = {
     ],
     "livescore.az": [
         route(
-            "",
+            "(?:today|yesterday|tomorrow|livescore|finished|not-started)?",
             ".az-score-page .ux-league,.az-index-feature,.az-index-table-section",
             3,
             2,
-            { skip: 2 },
+            { skip: 1, scores: true },
         ),
         route("match/[0-9]+(?:/" + slug + ")?", "main .azm-section"),
         route(

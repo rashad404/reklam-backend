@@ -17,7 +17,7 @@
         box.dataset.rbSlot = index;
 
         box.style.cssText =
-            "clear:both;display:block;grid-column:1/-1;box-sizing:border-box;width:100%;max-width:728px;min-width:0;margin:18px auto;flex:none;position:relative";
+            "clear:both;display:block;grid-column:1/-1;box-sizing:border-box;width:100%;max-width:970px;min-width:0;margin:18px auto;flex:none;position:relative";
         const root = box.attachShadow({ mode: "open" });
         const lang = document.documentElement.lang.split("-")[0];
         const label = { az: "Reklam", ru: "Реклама" }[lang] || "Advertisement";
@@ -32,7 +32,9 @@
             cache: "no-store",
         };
         let observer, view, timeout, controller;
+        let stopped = false;
         function stop() {
+            stopped = true;
             observer?.disconnect();
 
             view?.disconnect();
@@ -164,9 +166,10 @@
                 info.href = "https://reklam.biz/";
                 info.target = "_blank";
                 info.rel = "noopener noreferrer";
-                info.textContent = label + " - Reklam.biz";
+                info.textContent = lang === "az" ? "Reklam.biz"
+                    : lang === "ru" ? "Реклама от Reklam.biz" : "Ad by Reklam.biz";
                 credit.append(info);
-                root.append(link, credit);
+                placeholder.replaceWith(link, credit);
                 token = data.token;
 
                 view = new IntersectionObserver(
@@ -200,8 +203,15 @@
             stop();
             return;
         }
-        box.style.maxWidth = w + "px";
-        box.style.minHeight = Math.round((box.clientWidth * h) / w + 18) + "px";
+        // Keep the original unit and aspect ratio while filling the publisher column.
+        if (format !== "728x90") {
+            box.style.maxWidth = !rail && innerWidth < 768 ? "480px" : w + "px";
+        }
+        // Reserve the scaled banner and credit even if the container resizes before load.
+        const placeholder = document.createElement("div");
+        placeholder.style.aspectRatio = w + " / " + h;
+        placeholder.style.paddingBottom = "18px";
+        root.append(placeholder);
         observer = new IntersectionObserver(
             (entries) => {
                 if (
@@ -217,13 +227,13 @@
             { rootMargin: "250px" },
         );
         observer.observe(box);
-        return { anchor, box, stop, rail };
+        return { anchor, box, stop, rail, get stopped() { return stopped; } };
     }
     // Ignore marketing parameters and fragments. Never send search terms to delivery.
     function key() {
         const params = new URLSearchParams(location.search);
         return (
-            location.pathname +
+            (host === "livescore.az" && location.pathname === "/" ? "/today" : location.pathname) +
             "?" +
             ["page", "map", "xerite", "view", "saved"]
                 .filter((k) => params.has(k))
@@ -336,7 +346,23 @@
             return;
         const mobile = innerWidth < 768,
             limit = mobile ? rule.mobile : rule.max;
+        // Score updates replace or reorder league nodes. Move the original
+        // placement so a refresh never issues another impression or auction.
+        const leagues = rule.scores && slots.length
+            ? [...document.querySelectorAll(".az-score-page .ux-league")].filter(visible)
+            : [];
         slots = slots.filter((s) => {
+            if (s.stopped) return false;
+            if (rule.scores && s.anchor.matches(".ux-league") &&
+                Number(s.box.dataset.rbSlot) < limit) {
+                const anchor = leagues[s.leagueIndex];
+                if (!anchor) {
+                    s.box.remove();
+                    return true;
+                }
+                if (anchor.nextElementSibling !== s.box) anchor.after(s.box);
+                s.anchor = anchor;
+            }
             if (
                 !s.box.isConnected ||
                 !s.anchor.isConnected ||
@@ -369,6 +395,10 @@
                 continue;
             const index = attempts++;
             const item = mount(anchor, index, rail, page, current);
+            if (item && rule.scores && anchor.matches(".ux-league")) {
+                item.leagueIndex = [...document.querySelectorAll(".az-score-page .ux-league")]
+                    .filter(visible).indexOf(anchor);
+            }
             if (item) slots.push(item);
         }
     }
@@ -382,6 +412,7 @@
         new MutationObserver(schedule).observe(document.body, {
             subtree: true,
             childList: true,
+            ...(host === "livescore.az" ? { attributes: true, attributeFilter: ["hidden"] } : {}),
         });
         for (const event of ["popstate", "resize", "pageshow"])
             addEventListener(event, schedule);

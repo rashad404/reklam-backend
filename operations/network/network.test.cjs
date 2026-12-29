@@ -85,7 +85,7 @@ function fixture(url, html, width = 1440, fill = true) {
             format = Object.keys(units[host] || {})
                 .find((k) => units[host][k] === unit)
                 ?.split(":")
-                .pop();
+                .pop() || (host === "football.biz" && unit === 1 ? "300x250" : undefined);
         return {
             ok: true,
             json: async () =>
@@ -156,6 +156,9 @@ test("production bundles and Nginx map agree on inner routes and exclusions", ()
             "/az/haqqimizda",
             "/mehsul/model",
             "/game-info/3",
+            "/today?filter=all",
+            "/ru/tomorrow",
+            "/not-started",
         ]) {
             const match = lines.some((re) => re.test(host + ":" + route));
             assert.equal(
@@ -174,7 +177,7 @@ test("production bundles and Nginx map agree on inner routes and exclusions", ()
     assert.match(proxy, /&page=/);
     assert.ok(proxy.includes("proxy_set_header Origin $http_origin;"));
 });
-for (const width of [320, 375, 390, 1440])
+for (const width of [320, 375, 390, 440, 600, 768, 900, 1440])
     test(
         "whole rows, caps, shared page and one impression per creative at " +
             width,
@@ -192,6 +195,9 @@ for (const width of [320, 375, 390, 1440])
             const cap = width < 768 ? 2 : 3;
             assert.equal(f.boxes().length, cap);
             for (const box of f.boxes()) {
+                assert.equal(box.clientWidth, Math.min(width - 28, width < 768 ? 480 : 970));
+                assert.equal(box.shadowRoot.querySelector("div"), null);
+                assert.equal(box.shadowRoot.querySelector("img").naturalWidth, width < 768 ? 320 : 728);
                 assert.equal(
                     box.previousElementSibling.dataset.y !==
                         box.nextElementSibling.dataset.y,
@@ -244,7 +250,7 @@ test("venue sidebar, menu and reviews with map exit", async (t) => {
     t.after(f.close);
     await f.load();
     assert.equal(f.boxes().length, 3);
-    assert.ok(f.d.querySelector(".v-visit aside"));
+    assert.equal(f.d.querySelector(".v-visit aside").clientWidth, 300);
     assert.ok(f.d.querySelector("#menyu + aside"));
     f.w.history.pushState({}, "", "/axtar?map=1");
     await f.tick();
@@ -415,3 +421,45 @@ test("late public content mounts once, including delayed Vote and Next screens",
         f.close();
     }
 });
+const scores = Array.from({ length: 6 }, (_, i) =>
+    '<section class="ux-league" data-y="' + (400 + 850 * i) + '"></section>',
+).join("");
+test("Football mobile reuses its image unit across score panel refreshes", async (t) => {
+    const f = fixture("https://football.biz/",
+        '<div data-reklam data-unit="2"></div><div class="fb-game-list">' + scores + '</div>', 440);
+    t.after(f.close);
+    f.d.documentElement.lang = "az";
+    await f.load();
+    const slot = f.d.querySelector("[data-reklam-loaded]");
+    assert.equal(slot.dataset.unit, "1");
+    assert.ok(slot.querySelector("img"));
+    assert.equal(slot.lastElementChild.textContent, "Reklam.biz");
+    for (let i = 0; i < 3; i++) {
+        f.d.querySelector(".fb-game-list").innerHTML = scores;
+        f.d.dispatchEvent(new f.w.Event("scores:updated"));
+        await f.load();
+        assert.equal(f.d.querySelector("[data-reklam-loaded]"), slot);
+    }
+    assert.equal(f.calls.filter(u => u.pathname.endsWith("/serve")).length, 1);
+});
+for (const [lang, credit] of [["az","Reklam.biz"], ["ru","Реклама от Reklam.biz"], ["en","Ad by Reklam.biz"]]) {
+    test("Livescore mobile survives /today and league replacement in " + lang, async (t) => {
+        const f = fixture("https://livescore.az/",
+            '<main class="az-score-page"><div hidden>' + scores + '</div></main>', 375);
+        t.after(f.close);
+        f.d.documentElement.lang = lang;
+        await f.tick();
+        const board = f.d.querySelector("main div");
+        board.hidden = false;
+        f.w.history.replaceState(null, "", "/today?filter=all");
+        await f.load();
+        const first = f.boxes();
+        assert.equal(first.length, 2);
+        assert.equal(first[0].shadowRoot.querySelector("small a").textContent, credit);
+        board.innerHTML = scores;
+        await f.load();
+        assert.equal(f.boxes()[0], first[0]);
+        assert.equal(f.boxes()[1], first[1]);
+        assert.equal(f.calls.filter(u => u.pathname.endsWith("/serve")).length, 2);
+    });
+}

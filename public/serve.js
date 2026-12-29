@@ -156,14 +156,17 @@
         var selector = football
             ? ".fb-game-list .ux-league,.centerContent .fbm-section,.centerContent .leagues-grid,.centerContent > div:has(> :nth-child(10)),.centerContent .prose > p,.match-info > article,.match-info .p-6.grid,.centerContent > .grid"
             : "main .bento > .data-row,main .bento > .weather-hero,main .prose > p,main article .prose > ul,main article,main #az-cities,main #int-cities,main #currency-grid,main .bg-white.shadow-lg:has(h2),main > div > .grid,main > div > .bg-white";
-        var positions = Array.from(document.querySelectorAll(selector)).filter(
-            function (e) {
-                return e.offsetWidth && !e.closest("a,form,dialog,[hidden]");
-            },
-        );
+        function positionsForPage() {
+            return Array.from(document.querySelectorAll(selector)).filter(
+                function (e) {
+                    return e.offsetWidth && !e.closest("a,form,dialog,table,nav,header,footer,[hidden]");
+                },
+            );
+        }
+        var positions = positionsForPage();
         var ids = football
             ? mobile
-                ? [2, 1]
+                ? [1]
                 : [3, 2]
             : mobile
               ? [7, 5]
@@ -177,6 +180,7 @@
             6: "728x90",
             7: "text",
         };
+        var footballSlots = [];
         positions.forEach(function (anchor, i) {
             var id = ids.find(function (n) {
                 return (
@@ -190,7 +194,7 @@
                 slots.length >= limit ||
                 anchor.closest("a,form,dialog,table,nav,header,footer") ||
                 anchor.getBoundingClientRect().bottom + scrollY < 470 ||
-                (anchor.matches(".ux-league,p") && i < 2)
+                (anchor.matches(".ux-league,p") && i < (football && mobile ? 1 : 2))
             )
                 return;
             var box = document.createElement("div");
@@ -202,7 +206,19 @@
             anchor.after(box);
             add(box);
             if (!used.has(String(id))) box.remove();
+            else if (football) footballSlots.push({ box: box, index: i });
         });
+        if (footballSlots.length) {
+            document.addEventListener("scores:updated", function () {
+                // Reuse loaded and lazy slots when the score panel is replaced.
+                var fresh = positionsForPage();
+                footballSlots.forEach(function (slot) {
+                    var anchor = fresh[slot.index];
+                    if (anchor && !slot.box.isConnected) anchor.after(slot.box);
+                });
+                restrict();
+            });
+        }
         function restrict() {
             var cap = innerWidth < 768 ? 2 : limit;
             var visible = 0;
@@ -298,6 +314,7 @@
                 }
                 var frame;
                 frame = window.ReklamRenderer.render(container, data.ad, {
+                    creditBelow: portfolio,
                     label:
                         document.documentElement.lang === "az"
                             ? "Reklam"
